@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.ui.theme.EditOrange
 import com.example.ui.theme.GoldMetallic
 import com.example.ui.theme.NavyDeep
@@ -105,7 +106,14 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(text = "الأمان وجلسات الأجهزة النشطة", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GoldMetallic)
-                Text(text = "حالة App Check: مفعّل وآمن", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    text = if (BuildConfig.DEBUG) {
+                        "حالة App Check: وضع التطوير (Debug Provider)"
+                    } else {
+                        "حالة App Check: مفعّل للإنتاج (reCAPTCHA Enterprise)"
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Text(text = "التوثيق المزدوج (OTP + Biometric): نشط وحماية قصوى", style = MaterialTheme.typography.bodySmall)
             }
         }

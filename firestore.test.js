@@ -322,7 +322,6 @@ test("Unanimous Amendment creates v2 on APPROVED agreement while preserving immu
     aliceDb.collection("agreements").doc("ag_am").set(
       validAgreementPayload({
         witnesses: [],
-        parties: fullySignedParties(),
         participantUids: [ALICE_UID, BOB_UID],
         participantEmails: [ALICE_EMAIL, BOB_EMAIL],
       })
@@ -331,6 +330,7 @@ test("Unanimous Amendment creates v2 on APPROVED agreement while preserving immu
   await assertSucceeds(
     bobDb.collection("agreements").doc("ag_am").update({
       status: "APPROVED",
+      parties: fullySignedParties(),
       approvedSnapshot: { contentHash: SAMPLE_HASH },
       approvedHash: SAMPLE_APPROVED_HASH,
       lockedAt: now,
@@ -405,7 +405,6 @@ test("Payments dual-proof confirmation, self-confirmation denied, confirmed paym
     aliceDb.collection("agreements").doc("ag_p2").set(
       validAgreementPayload({
         witnesses: [],
-        parties: fullySignedParties(),
         participantUids: [ALICE_UID, BOB_UID],
         participantEmails: [ALICE_EMAIL, BOB_EMAIL],
       })
@@ -414,6 +413,7 @@ test("Payments dual-proof confirmation, self-confirmation denied, confirmed paym
   await assertSucceeds(
     bobDb.collection("agreements").doc("ag_p2").update({
       status: "APPROVED",
+      parties: fullySignedParties(),
       approvedSnapshot: { contentHash: SAMPLE_HASH },
       approvedHash: SAMPLE_APPROVED_HASH,
       lockedAt: now,
@@ -558,11 +558,20 @@ test("OTP reuse prevention and strict vault isolation security checks", async ()
   const approvedAgRef = aliceDb.collection("agreements").doc("ag_approved_test");
   await assertSucceeds(
     approvedAgRef.set(validAgreementPayload({
+      witnesses: [],
+      participantUids: [ALICE_UID, BOB_UID],
+      participantEmails: [ALICE_EMAIL, BOB_EMAIL],
+    }))
+  );
+  await assertSucceeds(
+    approvedAgRef.update({
       status: "APPROVED",
+      parties: fullySignedParties(),
       approvedHash: SAMPLE_APPROVED_HASH,
       approvedSnapshot: { title: "مغلق" },
-      lockedAt: now
-    }))
+      lockedAt: now,
+      updatedAt: now,
+    })
   );
   await assertFails(
     approvedAgRef.update({ title: "محاولة تعديل اتفاق معتمد" })
@@ -577,7 +586,7 @@ test("OTP reuse prevention and strict vault isolation security checks", async ()
   // 4. Change amounts on approved agreement must fail
   await assertFails(approvedAgRef.update({ amount: 999999 }));
 
-  // 5. Forge approval in approvals subcollection must fail (Fix 1: write: if false)
+  // 5. Forge verified approval in approvals subcollection must fail
   await assertFails(
     aliceDb.collection("agreements").doc("ag_otp").collection("approvals").doc("forged").set({
       agreementId: "ag_otp",

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import java.util.Locale
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -70,10 +71,52 @@ import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.GoldMetallic
 import com.example.ui.theme.NavyDeep
 import com.example.ui.theme.PendingBlue
+import android.content.Context
+import android.provider.OpenableColumns
+import com.example.crypto.AgreementHasher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
+
+private suspend fun inspectAndHashAttachment(context: Context, uri: Uri): Result<AgreementAttachment> =
+    withContext(Dispatchers.IO) {
+        try {
+            val contentResolver = context.contentResolver
+            val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
+            var fileName = "payment_receipt"
+            var sizeBytes = 0L
+
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (cursor.moveToFirst()) {
+                    if (nameIndex != -1) fileName = cursor.getString(nameIndex) ?: fileName
+                    if (sizeIndex != -1) sizeBytes = cursor.getLong(sizeIndex)
+                }
+            }
+
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: return@withContext Result.failure(IllegalStateException("تعذر قراءة الملف"))
+
+            if (bytes.size > 10 * 1024 * 1024) {
+                return@withContext Result.failure(IllegalStateException("حجم الملف يتجاوز 10 ميجابايت"))
+            }
+
+            val sha256 = AgreementHasher.computeBytesSha256(bytes)
+            Result.success(
+                AgreementAttachment(
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    sizeBytes = if (sizeBytes > 0) sizeBytes else bytes.size.toLong(),
+                    sha256Hash = sha256
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
 @Composable
 fun PaymentsLedgerTab(

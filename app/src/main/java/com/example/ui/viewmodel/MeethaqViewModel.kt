@@ -361,11 +361,11 @@ class MeethaqViewModel(
         }
     }
 
-    fun markPhoneVerified(phone: String) {
+    fun updateUserPhone(phone: String) {
         viewModelScope.launch {
-            val result = repository.markPhoneVerified(phone)
+            val result = repository.updateUserPhone(phone)
             _actionFeedback.value = result.fold(
-                onSuccess = { ActionFeedback.Success("تم توثيق رقم الهاتف وربطه بحسابك بنجاح.") },
+                onSuccess = { ActionFeedback.Success("تم ربط رقم الهاتف بحسابك بنجاح.") },
                 onFailure = { ActionFeedback.Error(toArabicErrorMessage(it)) }
             )
         }

@@ -372,18 +372,22 @@ fun DualVerificationSection(
                             OutlinedButton(
                                 onClick = {
                                     if (activity == null) {
-                                        val (credId, sigHex) = BiometricSigner.signChallengeWithKeystore(
-                                            uid = currentUserId,
-                                            challengePayload = "${agreement.agreementCode}|${agreement.contentHash}"
-                                        )
-                                        onBiometricSigned(
-                                            BiometricSignatureResult(
-                                                credentialId = credId,
-                                                signatureHex = sigHex,
-                                                biometricVerified = false,
-                                                verificationMethod = "PASSKEY_KEYSTORE_DEVICE"
+                                        try {
+                                            val (credId, sigHex) = BiometricSigner.signChallengeWithKeystore(
+                                                uid = currentUserId,
+                                                challengePayload = "${agreement.agreementCode}|${agreement.contentHash}"
                                             )
-                                        )
+                                            onBiometricSigned(
+                                                BiometricSignatureResult(
+                                                    credentialId = credId,
+                                                    signatureHex = sigHex,
+                                                    biometricVerified = false,
+                                                    verificationMethod = "PASSKEY_KEYSTORE_DEVICE"
+                                                )
+                                            )
+                                        } catch (_: Exception) {
+                                            onLocalFeedbackError("تعذّر التوقيع عبر مفتاح الأمان المحلي على هذا الجهاز.")
+                                        }
                                     } else {
                                         BiometricSigner.authenticateAndSign(
                                             activity = activity,
@@ -588,18 +592,22 @@ fun DualVerificationSection(
                 Button(
                     onClick = {
                         showPasskeyFallbackDialog = false
-                        val (credId, sigHex) = BiometricSigner.signChallengeWithKeystore(
-                            uid = currentUserId,
-                            challengePayload = "${agreement.agreementCode}|${agreement.contentHash}|${System.currentTimeMillis()}"
-                        )
-                        onBiometricSigned(
-                            BiometricSignatureResult(
-                                credentialId = credId,
-                                signatureHex = sigHex,
-                                biometricVerified = false,
-                                verificationMethod = "DEVICE_PASSKEY_KEYSTORE"
+                        try {
+                            val (credId, sigHex) = BiometricSigner.signChallengeWithKeystore(
+                                uid = currentUserId,
+                                challengePayload = "${agreement.agreementCode}|${agreement.contentHash}|${System.currentTimeMillis()}"
                             )
-                        )
+                            onBiometricSigned(
+                                BiometricSignatureResult(
+                                    credentialId = credId,
+                                    signatureHex = sigHex,
+                                    biometricVerified = false,
+                                    verificationMethod = "DEVICE_PASSKEY_KEYSTORE"
+                                )
+                            )
+                        } catch (_: Exception) {
+                            onLocalFeedbackError("تعذّر التوقيع عبر مفتاح الأمان المحلي على هذا الجهاز.")
+                        }
                     },
                     enabled = passkeyConfirmPhrase.trim().isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(containerColor = GoldMetallic, contentColor = NavyDeep)

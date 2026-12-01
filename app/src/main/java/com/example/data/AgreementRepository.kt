@@ -471,31 +471,6 @@ class AgreementRepository(
         }
     }
 
-    suspend fun markPhoneVerified(phone: String): Result<Unit> {
-        val uid = auth.currentUser?.uid
-        val path = "users/${uid ?: "unauthenticated"}"
-        return try {
-            val validUid = requireUserId()
-            val cleanPhone = phone.trim().take(30)
-            require(cleanPhone.length >= 6) { "يرجى إدخال رقم هاتف صحيح." }
-            db.collection("users").document(validUid)
-                .update(
-                    mapOf(
-                        "phone" to cleanPhone,
-                        "phoneVerified" to true,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                .await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
     suspend fun updateUserPhone(phone: String): Result<Unit> {
         val uid = auth.currentUser?.uid
         val path = "users/${uid ?: "unauthenticated"}"
@@ -961,7 +936,8 @@ class AgreementRepository(
                     name = w.name.trim().take(120),
                     email = w.email.trim().lowercase(Locale.US).take(150),
                     phone = w.phone.trim().take(30),
-                    nationalId = w.nationalId?.trim()?.takeIf { it.isNotBlank() }?.take(30)
+                    nationalId = w.nationalId?.trim()?.takeIf { it.isNotBlank() }?.take(30),
+                    approvedAtMillis = null
                 )
             }.filter { it.name.isNotBlank() && (it.email.isNotBlank() || it.phone.isNotBlank()) }.take(4)
 
@@ -978,20 +954,33 @@ class AgreementRepository(
                 }
             }
 
+            val submittedOwnerIndex = sanitizedParties.indexOfFirst { p ->
+                p.uid == uid ||
+                    (ownerEmail.isNotBlank() && p.email.equals(ownerEmail, ignoreCase = true)) ||
+                    (ownerPhone.isNotBlank() && isMatchingPhone(p.phone, ownerPhone))
+            }.let { idx -> if (idx >= 0) idx else 0 }
+
+            val submittedOwner = sanitizedParties.getOrNull(submittedOwnerIndex)
+            val resolvedOwnerPhone = submittedOwner?.phone?.takeIf { it.isNotBlank() } ?: ownerPhone
+            val resolvedOwnerEmail = ownerEmail.ifBlank { submittedOwner?.email.orEmpty() }
             val ownerParty = Party(
                 uid = uid,
-                name = ownerName,
-                email = ownerEmail,
-                phone = ownerPhone,
-                role = "الطرف الأول (المُنشئ)",
-                verifiedPhone = ownerPhone.isNotBlank(),
-                biometricVerified = false,
+                name = submittedOwner?.name?.takeIf { it.isNotBlank() } ?: ownerName,
+                email = resolvedOwnerEmail,
+                phone = resolvedOwnerPhone,
+                role = submittedOwner?.role?.takeIf { it.isNotBlank() } ?: "الطرف الأول (المُنشئ)",
+                verifiedPhone = resolvedOwnerPhone.isNotBlank(),
+                biometricVerified = submittedOwner?.biometricVerified ?: false,
+                credentialId = submittedOwner?.credentialId,
+                signatureHash = submittedOwner?.signatureHash,
                 approved = false
             )
-            val otherParties = sanitizedParties.filterNot {
-                (ownerEmail.isNotBlank() && it.email.equals(ownerEmail, ignoreCase = true)) ||
-                    (ownerPhone.isNotBlank() && isMatchingPhone(it.phone, ownerPhone))
-            }
+            val otherParties = sanitizedParties.filterIndexed { idx, p ->
+                idx != submittedOwnerIndex &&
+                    p.uid != uid &&
+                    !(ownerEmail.isNotBlank() && p.email.equals(ownerEmail, ignoreCase = true)) &&
+                    !(resolvedOwnerPhone.isNotBlank() && isMatchingPhone(p.phone, resolvedOwnerPhone))
+            }.map { it.copy(approved = false) }
             val allParties = (listOf(ownerParty) + otherParties).take(6)
 
             val participantEmails = (
@@ -1532,6 +1521,9 @@ class AgreementRepository(
         val docPath = "agreements/${agreement.id}"
         return try {
             val actor = requireActorIdentity()
+            require(isMemberIdentity(agreement, actor)) {
+                "غير مصرح لك بطلب تعديل هذا الميثاق."
+            }
             val cleanReason = reason.trim().take(500)
             require(cleanReason.length >= 3) { "يرجى توضيح التعديل المطلوب (3 أحرف على الأقل)." }
             require(agreement.statusEnum == AgreementStatus.PENDING) {
@@ -1579,6 +1571,9 @@ class AgreementRepository(
         val docPath = "agreements/${agreement.id}"
         return try {
             val actor = requireActorIdentity()
+            require(isMemberIdentity(agreement, actor)) {
+                "غير مصرح لك بتعديل حالة هذا الميثاق."
+            }
             require(
                 agreement.statusEnum == AgreementStatus.PENDING ||
                     agreement.statusEnum == AgreementStatus.APPROVED
@@ -1665,6 +1660,9 @@ class AgreementRepository(
         var docPath = "agreements/${agreement.id}/disputes"
         return try {
             val actor = requireActorIdentity()
+            require(isMemberIdentity(agreement, actor)) {
+                "غير مصرح لك بفتح نزاع على هذا الميثاق."
+            }
             val cleanType = disputeType.trim().take(80)
             val cleanDetails = details.trim().take(2000)
             val cleanEvidence = evidenceNotes.map { it.trim() }.filter { it.isNotEmpty() }.take(10)
@@ -1755,6 +1753,9 @@ class AgreementRepository(
         val docPath = "agreements/${agreement.id}/disputes/${dispute.id}"
         return try {
             val actor = requireActorIdentity()
+            require(isMemberIdentity(agreement, actor)) {
+                "غير مصرح لك بالرد على هذا النزاع."
+            }
             val cleanMsg = message.trim().take(800)
             require(cleanMsg.length >= 2) { "يرجى كتابة الرد قبل الإرسال." }
 

@@ -90,24 +90,16 @@ object BiometricSigner {
     }
 
     fun signChallengeWithKeystore(uid: String, challengePayload: String): Pair<String, String> {
-        return try {
-            val alias = "meethaq_signing_key_${uid.take(36)}"
-            val credentialId = getOrCreateKeystoreCredentialId(uid)
-            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-            val privateKey = keyStore.getKey(alias, null) as? java.security.PrivateKey
-            if (privateKey != null) {
-                val sig = Signature.getInstance("SHA256withECDSA")
-                sig.initSign(privateKey)
-                sig.update(challengePayload.toByteArray(Charsets.UTF_8))
-                val signedBytes = sig.sign()
-                credentialId to AgreementHasher.computeBytesSha256(signedBytes)
-            } else {
-                credentialId to AgreementHasher.computeSha256("$credentialId|$challengePayload")
-            }
-        } catch (_: Exception) {
-            val fallbackCred = "cred_" + AgreementHasher.computeSha256("meethaq_device|$uid").take(24)
-            fallbackCred to AgreementHasher.computeSha256("$fallbackCred|$challengePayload")
-        }
+        val alias = "meethaq_signing_key_${uid.take(36)}"
+        val credentialId = getOrCreateKeystoreCredentialId(uid)
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val privateKey = keyStore.getKey(alias, null) as? java.security.PrivateKey
+            ?: throw IllegalStateException("مفتاح التوقيع الآمن غير متوفر في AndroidKeyStore.")
+        val sig = Signature.getInstance("SHA256withECDSA")
+        sig.initSign(privateKey)
+        sig.update(challengePayload.toByteArray(Charsets.UTF_8))
+        val signedBytes = sig.sign()
+        return credentialId to AgreementHasher.computeBytesSha256(signedBytes)
     }
 
     fun authenticateAndSign(
@@ -131,7 +123,12 @@ object BiometricSigner {
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 val challengePayload = "$agreementCode|$versionHash|${System.currentTimeMillis()}"
-                val (credentialId, signatureHex) = signChallengeWithKeystore(uid, challengePayload)
+                val (credentialId, signatureHex) = try {
+                    signChallengeWithKeystore(uid, challengePayload)
+                } catch (_: Exception) {
+                    onError("تعذّر التوقيع عبر مفتاح الأمان المحلي على هذا الجهاز.")
+                    return
+                }
                 val isBiometric = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     result.authenticationType == BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC
                 } else {

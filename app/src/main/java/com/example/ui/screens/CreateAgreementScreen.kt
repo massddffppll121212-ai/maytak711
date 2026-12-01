@@ -1,20 +1,24 @@
 package com.example.ui.screens
 
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
-import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,36 +35,33 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Gavel
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -70,24 +71,27 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import coil.compose.AsyncImage
 import com.example.crypto.AgreementHasher
-import com.example.data.DraftAutoSaveStore
-import com.example.data.LocalDraftSnapshot
+import com.example.crypto.BiometricSigner
 import com.example.model.Agreement
 import com.example.model.AgreementAttachment
 import com.example.model.AgreementType
@@ -95,106 +99,25 @@ import com.example.model.CurrencyCode
 import com.example.model.Party
 import com.example.model.PaymentMethodType
 import com.example.model.Witness
-import com.example.ui.components.CountryDialCode
-import com.example.ui.components.PhoneCountryPickerField
+import com.example.data.DraftAutoSaveStore
+import com.example.data.LocalDraftSnapshot
 import com.example.ui.components.PhoneNumberHelper
-import com.example.ui.components.formatCurrencyAmount
-import com.example.ui.theme.EditOrange
+import com.example.ui.theme.CrimsonRejected
 import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.GoldMetallic
 import com.example.ui.theme.NavyDeep
+import com.example.ui.theme.NavyPrimary
+import com.example.ui.theme.PendingBlue
 import com.example.ui.viewmodel.ActionFeedback
-import kotlinx.coroutines.Dispatchers
+import com.example.util.ArabicTafqeet
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private const val MAX_ATTACHMENT_BYTES = 10L * 1024L * 1024L // 10 MB
-private val ALLOWED_MIME_TYPES = setOf("application/pdf", "image/jpeg", "image/png")
-
-private val wizardStepTitles = listOf(
-    "النوع والعنوان",
-    "المبالغ والتواريخ",
-    "الأطراف المشاركة",
-    "الحقوق والالتزامات",
-    "الشهود والمرفقات",
-    "المراجعة والإرسال"
-)
-
-private data class PartyFormItem(
-    val name: String = "",
-    val role: String = "الطرف الثاني",
-    val email: String = "",
-    val country: CountryDialCode = PhoneNumberHelper.defaultCountry,
-    val localPhone: String = ""
-) {
-    fun toParty(): Party {
-        val e164 = if (localPhone.isNotBlank()) PhoneNumberHelper.buildE164(country, localPhone) else ""
-        return Party(
-            name = name.trim(),
-            email = email.trim().lowercase(Locale.US),
-            phone = e164,
-            role = role.trim().ifBlank { "طرف مشارك" }
-        )
-    }
-
-    companion object {
-        fun fromParty(party: Party): PartyFormItem {
-            val (c, local) = if (party.phone.isNotBlank()) {
-                PhoneNumberHelper.detectCountryAndLocal(party.phone)
-            } else {
-                PhoneNumberHelper.defaultCountry to ""
-            }
-            return PartyFormItem(
-                name = party.name,
-                role = party.role.ifBlank { "طرف مشارك" },
-                email = party.email,
-                country = c,
-                localPhone = local
-            )
-        }
-    }
-}
-
-private data class WitnessFormItem(
-    val name: String = "",
-    val email: String = "",
-    val country: CountryDialCode = PhoneNumberHelper.defaultCountry,
-    val localPhone: String = "",
-    val nationalId: String = ""
-) {
-    fun toWitness(): Witness {
-        val e164 = if (localPhone.isNotBlank()) PhoneNumberHelper.buildE164(country, localPhone) else ""
-        return Witness(
-            name = name.trim(),
-            email = email.trim().lowercase(Locale.US),
-            phone = e164,
-            nationalId = nationalId.trim().takeIf { it.isNotBlank() }
-        )
-    }
-
-    companion object {
-        fun fromWitness(w: Witness): WitnessFormItem {
-            val (c, local) = if (w.phone.isNotBlank()) {
-                PhoneNumberHelper.detectCountryAndLocal(w.phone)
-            } else {
-                PhoneNumberHelper.defaultCountry to ""
-            }
-            return WitnessFormItem(
-                name = w.name,
-                email = w.email,
-                country = c,
-                localPhone = local,
-                nationalId = w.nationalId.orEmpty()
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateAgreementScreen(
     currentUserId: String,
@@ -222,7 +145,7 @@ fun CreateAgreementScreen(
         attachments: List<AgreementAttachment>,
         submitAsPending: Boolean
     ) -> Unit,
-    onAutoSaveCloudDraft: suspend (
+    onAutoSaveCloudDraft: (suspend (
         existingAgreement: Agreement?,
         title: String,
         type: AgreementType,
@@ -239,1630 +162,1693 @@ fun CreateAgreementScreen(
         invitedParties: List<Party>,
         witnesses: List<Witness>,
         attachments: List<AgreementAttachment>
-    ) -> Result<String>,
+    ) -> Result<String>)? = null,
     onCancelEditing: () -> Unit,
     onAgreementSaved: (String) -> Unit,
     onClearFeedback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val todayStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val activity = context as? FragmentActivity
+    val clipboardManager = LocalClipboardManager.current
+    val scrollState = rememberScrollState()
 
-    var currentStep by remember(editingAgreement?.id) { mutableIntStateOf(0) }
-    var activeDraftAgreement by remember(editingAgreement?.id) { mutableStateOf(editingAgreement) }
-    var autoSavedCloudId by remember(editingAgreement?.id) { mutableStateOf(editingAgreement?.id) }
-
-    // Step 1
-    var selectedType by remember(editingAgreement?.id) {
-        mutableStateOf(editingAgreement?.typeEnum ?: AgreementType.PARTNERSHIP)
+    val restoredDraft = remember(editingAgreement?.id, currentUserId) {
+        if (editingAgreement == null) DraftAutoSaveStore.load(context, currentUserId) else null
     }
-    var title by remember(editingAgreement?.id) { mutableStateOf(editingAgreement?.title.orEmpty()) }
-    var description by remember(editingAgreement?.id) { mutableStateOf(editingAgreement?.description.orEmpty()) }
 
-    // Step 2
-    var selectedCurrency by remember(editingAgreement?.id) {
-        mutableStateOf(editingAgreement?.currencyEnum ?: CurrencyCode.SAR)
-    }
-    var amountText by remember(editingAgreement?.id) {
+    // ─────────────────────────────────────────────────────────────
+    // الخانة رقم 1: بيانات الأطراف (الطرف الأول والطرف الثاني)
+    // ─────────────────────────────────────────────────────────────
+    var party1Name by remember(editingAgreement?.id) {
         mutableStateOf(
-            if (editingAgreement != null && editingAgreement.amount > 0.0) {
-                editingAgreement.amount.toString().removeSuffix(".0")
-            } else ""
+            editingAgreement?.parties?.getOrNull(0)?.name?.ifBlank { currentUserName }
+                ?: restoredDraft?.parties?.getOrNull(0)?.name?.ifBlank { currentUserName }
+                ?: currentUserName.ifBlank { "الطرف الأول" }
         )
     }
-    var selectedPaymentMethod by remember(editingAgreement?.id) {
-        mutableStateOf(editingAgreement?.paymentMethodEnum ?: PaymentMethodType.BANK_TRANSFER)
+    var party1Phone by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.parties?.getOrNull(0)?.phone?.ifBlank { currentUserPhone }
+                ?: restoredDraft?.parties?.getOrNull(0)?.phone?.ifBlank { currentUserPhone }
+                ?: currentUserPhone
+        )
     }
-    var agreementDateText by remember(editingAgreement?.id) {
-        mutableStateOf(editingAgreement?.agreementDate?.ifBlank { todayStr } ?: todayStr)
+    var party1Role by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.parties?.getOrNull(0)?.role?.ifBlank { "دائن / مقرض" }
+                ?: restoredDraft?.parties?.getOrNull(0)?.role?.ifBlank { "دائن / مقرض" }
+                ?: "دائن / مقرض"
+        )
     }
-    var startDateText by remember(editingAgreement?.id) {
-        mutableStateOf(editingAgreement?.startDate?.ifBlank { todayStr } ?: todayStr)
-    }
-    var dueDateText by remember(editingAgreement?.id) { mutableStateOf(editingAgreement?.dueDate.orEmpty()) }
+    var party1IdBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var party1IdUri by remember { mutableStateOf<Uri?>(null) }
 
-    // Step 3: Parties
-    val partiesList = remember(editingAgreement?.id) {
-        mutableStateListOf<PartyFormItem>().apply {
-            val initial = editingAgreement?.parties
-                ?.filterNot {
-                    it.uid == currentUserId ||
-                        (currentUserEmail.isNotBlank() && it.email.equals(currentUserEmail, ignoreCase = true)) ||
-                        (currentUserPhone.isNotBlank() && it.phone == currentUserPhone)
-                }
-                .orEmpty()
-            if (initial.isNotEmpty()) {
-                addAll(initial.map { PartyFormItem.fromParty(it) })
+    var party2Name by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.parties?.getOrNull(1)?.name
+                ?: restoredDraft?.parties?.getOrNull(1)?.name.orEmpty()
+        )
+    }
+    var party2Phone by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.parties?.getOrNull(1)?.phone
+                ?: restoredDraft?.parties?.getOrNull(1)?.phone.orEmpty()
+        )
+    }
+    var party2Role by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.parties?.getOrNull(1)?.role?.ifBlank { "مدين / متسلف" }
+                ?: restoredDraft?.parties?.getOrNull(1)?.role?.ifBlank { "مدين / متسلف" }
+                ?: "مدين / متسلف"
+        )
+    }
+    var party2IdBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var party2IdUri by remember { mutableStateOf<Uri?>(null) }
+
+    // ─────────────────────────────────────────────────────────────
+    // الخانة رقم 2: كتابة الاتفاق والمبالغ والتواريخ
+    // ─────────────────────────────────────────────────────────────
+    var selectedType by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.typeEnum ?: restoredDraft?.type ?: AgreementType.LOAN
+        )
+    }
+    var showTypePickerMenu by remember { mutableStateOf(false) }
+
+    var agreementText by remember(editingAgreement?.id) {
+        mutableStateOf(editingAgreement?.description ?: restoredDraft?.description.orEmpty())
+    }
+    var amountInput by remember(editingAgreement?.id) {
+        mutableStateOf(
+            if (editingAgreement != null && editingAgreement.amount > 0) {
+                if (editingAgreement.amount % 1.0 == 0.0) editingAgreement.amount.toLong().toString()
+                else editingAgreement.amount.toString()
             } else {
-                add(PartyFormItem(role = "الطرف الثاني"))
+                restoredDraft?.amountText.orEmpty()
+            }
+        )
+    }
+    var selectedCurrency by remember(editingAgreement?.id) {
+        mutableStateOf(editingAgreement?.currencyEnum ?: restoredDraft?.currency ?: CurrencyCode.SAR)
+    }
+    var showCurrencyMenu by remember { mutableStateOf(false) }
+
+    val todayStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val nowTimeStr = remember { SimpleDateFormat("hh:mm a", Locale.forLanguageTag("ar")).format(Date()) }
+    val parsedSavedDateParts = remember(editingAgreement?.id) {
+        val raw = editingAgreement?.agreementDate.orEmpty()
+        val datePart = raw.substringBefore(" • ").trim()
+        val timePart = if (" • " in raw) raw.substringAfter(" • ").trim() else ""
+        datePart to timePart
+    }
+
+    var agreementDate by remember(editingAgreement?.id) {
+        mutableStateOf(
+            parsedSavedDateParts.first.ifBlank {
+                restoredDraft?.agreementDate?.ifBlank { todayStr } ?: todayStr
+            }
+        )
+    }
+    var agreementTime by remember(editingAgreement?.id) {
+        mutableStateOf(
+            parsedSavedDateParts.second.ifBlank {
+                restoredDraft?.agreementTime?.ifBlank { nowTimeStr } ?: nowTimeStr
+            }
+        )
+    }
+    var dueDate by remember(editingAgreement?.id) {
+        mutableStateOf(editingAgreement?.dueDate ?: restoredDraft?.dueDate.orEmpty())
+    }
+    var noteInput by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.specialTerms?.joinToString("\n")
+                ?: restoredDraft?.specialTerms?.joinToString("\n").orEmpty()
+        )
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // الخانة رقم 3: الشهود
+    // ─────────────────────────────────────────────────────────────
+    var witness1Name by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.witnesses?.getOrNull(0)?.name
+                ?: restoredDraft?.witnesses?.getOrNull(0)?.name.orEmpty()
+        )
+    }
+    var witness1Phone by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.witnesses?.getOrNull(0)?.phone
+                ?: restoredDraft?.witnesses?.getOrNull(0)?.phone.orEmpty()
+        )
+    }
+    var witness1IdBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var witness1IdUri by remember { mutableStateOf<Uri?>(null) }
+
+    var witness2Name by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.witnesses?.getOrNull(1)?.name
+                ?: restoredDraft?.witnesses?.getOrNull(1)?.name.orEmpty()
+        )
+    }
+    var witness2Phone by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.witnesses?.getOrNull(1)?.phone
+                ?: restoredDraft?.witnesses?.getOrNull(1)?.phone.orEmpty()
+        )
+    }
+    var witness2IdBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var witness2IdUri by remember { mutableStateOf<Uri?>(null) }
+
+    // ─────────────────────────────────────────────────────────────
+    // الخانة رقم 4: التوثيق ببصمة الإصبع
+    // ─────────────────────────────────────────────────────────────
+    var party1FingerprintId by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.parties?.getOrNull(0)?.signatureHash
+                ?: editingAgreement?.parties?.getOrNull(0)?.credentialId
+        )
+    }
+    var party2FingerprintId by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.parties?.getOrNull(1)?.signatureHash
+                ?: editingAgreement?.parties?.getOrNull(1)?.credentialId
+        )
+    }
+    var witness1FingerprintId by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.witnesses?.getOrNull(0)?.signatureHash
+                ?: editingAgreement?.witnesses?.getOrNull(0)?.credentialId
+        )
+    }
+    var witness2FingerprintId by remember(editingAgreement?.id) {
+        mutableStateOf(
+            editingAgreement?.witnesses?.getOrNull(1)?.signatureHash
+                ?: editingAgreement?.witnesses?.getOrNull(1)?.credentialId
+        )
+    }
+
+    // Camera & Gallery Image Pickers setup
+    var activeCaptureTarget by remember { mutableStateOf<String?>(null) }
+    var showCaptureSourceDialog by remember { mutableStateOf(false) }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            when (activeCaptureTarget) {
+                "P1" -> { party1IdBitmap = bitmap; party1IdUri = null }
+                "P2" -> { party2IdBitmap = bitmap; party2IdUri = null }
+                "W1" -> { witness1IdBitmap = bitmap; witness1IdUri = null }
+                "W2" -> { witness2IdBitmap = bitmap; witness2IdUri = null }
             }
         }
     }
 
-    // Step 4: Rights, Obligations, Special Terms
-    val rightsList = remember(editingAgreement?.id) {
-        mutableStateListOf<String>().apply {
-            editingAgreement?.rights?.let { addAll(it) }
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            when (activeCaptureTarget) {
+                "P1" -> { party1IdUri = uri; party1IdBitmap = null }
+                "P2" -> { party2IdUri = uri; party2IdBitmap = null }
+                "W1" -> { witness1IdUri = uri; witness1IdBitmap = null }
+                "W2" -> { witness2IdUri = uri; witness2IdBitmap = null }
+            }
         }
     }
-    var newRightInput by remember { mutableStateOf("") }
 
-    val obligationsList = remember(editingAgreement?.id) {
-        mutableStateListOf<String>().apply {
-            editingAgreement?.obligations?.let { addAll(it) }
+    fun openCaptureDialog(target: String) {
+        activeCaptureTarget = target
+        showCaptureSourceDialog = true
+    }
+
+    // Auto Tafqeet calculation
+    val parsedAmount = remember(amountInput) {
+        amountInput.trim().replace(",", ".").toDoubleOrNull() ?: 0.0
+    }
+    val amountInArabicWords = remember(parsedAmount, selectedCurrency) {
+        if (parsedAmount > 0.0) {
+            ArabicTafqeet.tafqeet(parsedAmount, selectedCurrency.arabicLabel)
+        } else {
+            ""
         }
     }
-    var newObligationInput by remember { mutableStateOf("") }
 
-    val specialTermsList = remember(editingAgreement?.id) {
-        mutableStateListOf<String>().apply {
-            editingAgreement?.specialTerms?.let { addAll(it) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(
+        editingAgreement?.id,
+        currentUserId,
+        party1Name,
+        party1Phone,
+        party1Role,
+        party2Name,
+        party2Phone,
+        party2Role,
+        selectedType,
+        agreementText,
+        amountInput,
+        selectedCurrency,
+        agreementDate,
+        agreementTime,
+        dueDate,
+        noteInput,
+        witness1Name,
+        witness1Phone,
+        witness2Name,
+        witness2Phone
+    ) {
+        if (editingAgreement == null && currentUserId.isNotBlank()) {
+            delay(600)
+            val hasAnyInput = party2Name.isNotBlank() ||
+                party2Phone.isNotBlank() ||
+                agreementText.isNotBlank() ||
+                amountInput.isNotBlank() ||
+                witness1Name.isNotBlank() ||
+                witness2Name.isNotBlank()
+            if (hasAnyInput) {
+                DraftAutoSaveStore.save(
+                    context = context,
+                    userId = currentUserId,
+                    snapshot = LocalDraftSnapshot(
+                        title = agreementText.trim().lines().firstOrNull()?.take(60).orEmpty(),
+                        type = selectedType,
+                        description = agreementText,
+                        currency = selectedCurrency,
+                        amountText = amountInput,
+                        agreementDate = agreementDate,
+                        agreementTime = agreementTime,
+                        startDate = agreementDate,
+                        dueDate = dueDate,
+                        parties = listOf(
+                            Party(name = party1Name, phone = party1Phone, role = party1Role),
+                            Party(name = party2Name, phone = party2Phone, role = party2Role)
+                        ),
+                        specialTerms = if (noteInput.isNotBlank()) listOf(noteInput) else emptyList(),
+                        witnesses = listOfNotNull(
+                            if (witness1Name.isNotBlank() || witness1Phone.isNotBlank()) {
+                                Witness(name = witness1Name, phone = witness1Phone)
+                            } else {
+                                null
+                            },
+                            if (witness2Name.isNotBlank() || witness2Phone.isNotBlank()) {
+                                Witness(name = witness2Name, phone = witness2Phone)
+                            } else {
+                                null
+                            }
+                        ),
+                        savedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            }
         }
     }
-    var newSpecialTermInput by remember { mutableStateOf("") }
 
-    // Step 5: Witnesses & Attachments
-    val witnessesList = remember(editingAgreement?.id) {
-        mutableStateListOf<WitnessFormItem>().apply {
-            editingAgreement?.witnesses?.forEach { add(WitnessFormItem.fromWitness(it)) }
-        }
-    }
-    val attachmentsList = remember(editingAgreement?.id) {
-        mutableStateListOf<AgreementAttachment>().apply {
-            editingAgreement?.attachments?.let { addAll(it) }
-        }
-    }
-    var isProcessingAttachment by remember { mutableStateOf(false) }
-
-    // Step 6
-    var pledgeConfirmed by remember { mutableStateOf(false) }
-    var localValidationError by remember { mutableStateOf<String?>(null) }
-    var autoSaveStatus by remember { mutableStateOf<String?>(null) }
-
-    // Local auto-saved draft restore prompt (only when creating fresh)
-    var savedLocalDraft by remember(editingAgreement?.id) {
-        mutableStateOf(
-            if (editingAgreement == null) {
-                DraftAutoSaveStore.load(context, currentUserId)
-                    ?.takeIf { it.title.isNotBlank() || it.description.isNotBlank() }
-            } else null
-        )
-    }
-
-    if (currentStep > 0) {
-        BackHandler {
-            localValidationError = null
-            currentStep -= 1
-        }
-    } else if (editingAgreement != null) {
-        BackHandler { onCancelEditing() }
-    }
-
+    // Handle feedback success navigation
     LaunchedEffect(actionFeedback) {
         if (actionFeedback is ActionFeedback.Success && actionFeedback.createdAgreementId != null) {
-            val createdId = actionFeedback.createdAgreementId
-            onClearFeedback()
-            onAgreementSaved(createdId)
+            onAgreementSaved(actionFeedback.createdAgreementId)
         }
     }
 
-    val isSubmitting = actionFeedback is ActionFeedback.Loading
-    val parsedAmount = if (selectedCurrency == CurrencyCode.NONE) 0.0 else (amountText.trim().toDoubleOrNull() ?: 0.0)
-
-    val partyModels = partiesList.map { it.toParty() }
-    val witnessModels = witnessesList.map { it.toWitness() }
-
-    val allParticipantEmails = remember(currentUserEmail, partyModels, witnessModels) {
-        (listOf(currentUserEmail) + partyModels.map { it.email } + witnessModels.map { it.email })
-            .map { it.trim().lowercase(Locale.US) }
-            .filter { it.isNotEmpty() }
-            .distinct()
+    BackHandler {
+        onCancelEditing()
     }
 
-    val previewHash = remember(
-        title,
-        selectedType,
-        description,
-        parsedAmount,
-        selectedCurrency,
-        selectedPaymentMethod,
-        startDateText,
-        dueDateText,
-        rightsList.toList(),
-        obligationsList.toList(),
-        specialTermsList.toList(),
-        allParticipantEmails
-    ) {
-        AgreementHasher.computeContentHash(
-            agreementCode = activeDraftAgreement?.agreementCode ?: "PREVIEW",
-            title = title,
-            type = selectedType.name,
-            description = description,
-            amount = parsedAmount,
-            currency = selectedCurrency.name,
-            paymentMethod = selectedPaymentMethod.name,
-            startDate = startDateText,
-            dueDate = dueDateText,
-            rights = rightsList.toList(),
-            obligations = obligationsList.toList(),
-            specialTerms = specialTermsList.toList(),
-            ownerId = currentUserId,
-            participantEmails = allParticipantEmails
-        )
+    // Date picker helpers
+    fun showDatePicker(initialDateStr: String, onDateSelected: (String) -> Unit) {
+        val calendar = Calendar.getInstance()
+        try {
+            val parts = initialDateStr.split("-")
+            if (parts.size == 3) {
+                calendar.set(parts[0].toInt(), parts[1].toInt() - 1, parts[2].toInt())
+            }
+        } catch (_: Exception) {}
+
+        DatePickerDialog(
+            context,
+            { _, year, month, dayOfMonth ->
+                val formatted = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, dayOfMonth)
+                onDateSelected(formatted)
+            },
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH),
+            calendar.get(Calendar.DAY_OF_MONTH)
+        ).show()
     }
 
-    // Auto-save every 30 seconds (Local snapshot always + Cloud DRAFT when valid)
-    LaunchedEffect(currentUserId) {
-        while (true) {
-            delay(30_000L)
-            val hasAnyInput = title.isNotBlank() || description.isNotBlank() || rightsList.isNotEmpty()
-            if (!hasAnyInput || isSubmitting) continue
-
-            val currentParties = partiesList.map { it.toParty() }
-            val currentWitnesses = witnessesList.map { it.toWitness() }
-            val nowMillis = System.currentTimeMillis()
-            val timeStr = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(nowMillis))
-
-            DraftAutoSaveStore.save(
-                context = context,
-                userId = currentUserId,
-                snapshot = LocalDraftSnapshot(
-                    existingAgreementId = activeDraftAgreement?.id ?: autoSavedCloudId,
-                    stepIndex = currentStep,
-                    title = title,
-                    type = selectedType,
-                    description = description,
-                    currency = selectedCurrency,
-                    amountText = amountText,
-                    paymentMethod = selectedPaymentMethod,
-                    agreementDate = agreementDateText,
-                    startDate = startDateText,
-                    dueDate = dueDateText,
-                    parties = currentParties,
-                    rights = rightsList.toList(),
-                    obligations = obligationsList.toList(),
-                    specialTerms = specialTermsList.toList(),
-                    witnesses = currentWitnesses,
-                    attachments = attachmentsList.toList(),
-                    savedAtMillis = nowMillis
-                )
-            )
-            autoSaveStatus = "تم الحفظ التلقائي محلياً ($timeStr)"
-
-            val validPartiesForCloud = currentParties.filter {
-                it.name.isNotBlank() && (it.email.isNotBlank() || it.phone.isNotBlank())
-            }
-            if (title.trim().length >= 3 && description.trim().length >= 10 && validPartiesForCloud.isNotEmpty()) {
-                val res = onAutoSaveCloudDraft(
-                    activeDraftAgreement,
-                    title.trim(),
-                    selectedType,
-                    description.trim(),
-                    parsedAmount,
-                    selectedCurrency,
-                    selectedPaymentMethod,
-                    agreementDateText.trim().ifBlank { todayStr },
-                    startDateText.trim(),
-                    dueDateText.trim(),
-                    rightsList.toList(),
-                    obligationsList.toList(),
-                    specialTermsList.toList(),
-                    validPartiesForCloud,
-                    currentWitnesses.filter { it.name.isNotBlank() && (it.email.isNotBlank() || it.phone.isNotBlank()) },
-                    attachmentsList.toList()
-                )
-                res.onSuccess { savedId ->
-                    autoSavedCloudId = savedId
-                    autoSaveStatus = "تم الحفظ التلقائي في السحابة كمسودة ($timeStr)"
-                }
-            }
-        }
+    // Time picker helper
+    fun showTimePicker(onTimeSelected: (String) -> Unit) {
+        val cal = Calendar.getInstance()
+        TimePickerDialog(
+            context,
+            { _, hourOfDay, minute ->
+                val isPm = hourOfDay >= 12
+                val h12 = if (hourOfDay == 0) 12 else if (hourOfDay > 12) hourOfDay - 12 else hourOfDay
+                val amPmStr = if (isPm) "م" else "ص"
+                val timeFormatted = String.format(Locale.US, "%02d:%02d %s", h12, minute, amPmStr)
+                onTimeSelected(timeFormatted)
+            },
+            cal.get(Calendar.HOUR_OF_DAY),
+            cal.get(Calendar.MINUTE),
+            false
+        ).show()
     }
 
-    val attachmentPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        if (attachmentsList.size >= 10) {
-            localValidationError = "الحد الأقصى للمرفقات هو 10 ملفات."
-            return@rememberLauncherForActivityResult
-        }
-        isProcessingAttachment = true
-        localValidationError = null
-        scope.launch {
-            val result = inspectAndHashAttachment(context, uri)
-            isProcessingAttachment = false
-            result.fold(
-                onSuccess = { att ->
-                    if (attachmentsList.any { it.sha256Hash == att.sha256Hash }) {
-                        localValidationError = "هذا الملف مرفق بالفعل (${att.fileName})."
-                    } else {
-                        attachmentsList.add(att)
-                    }
-                },
-                onFailure = { err ->
-                    localValidationError = err.localizedMessage ?: "تعذّر إرفاق الملف."
-                }
-            )
-        }
-    }
-
-    fun validateStep(step: Int): Boolean {
-        val emailRegex = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
-        return when (step) {
-            0 -> {
-                when {
-                    title.trim().length < 3 -> {
-                        localValidationError = "يرجى إدخال عنوان واضح للميثاق (3 أحرف على الأقل)."
-                        false
-                    }
-                    description.trim().length < 10 -> {
-                        localValidationError = "يرجى كتابة وصف وبنود الاتفاق الأساسية (10 أحرف على الأقل)."
-                        false
-                    }
-                    else -> true
-                }
-            }
-            1 -> {
-                when {
-                    selectedCurrency != CurrencyCode.NONE &&
-                        amountText.isNotBlank() &&
-                        (amountText.toDoubleOrNull() == null || amountText.toDouble() < 0.0) -> {
-                        localValidationError = "يرجى إدخال مبلغ مالي صحيح."
-                        false
-                    }
-                    agreementDateText.trim().isBlank() -> {
-                        localValidationError = "يرجى تحديد تاريخ الاتفاق."
-                        false
-                    }
-                    else -> true
-                }
-            }
-            2 -> {
-                val activeParties = partiesList.filter {
-                    it.name.isNotBlank() || it.email.isNotBlank() || it.localPhone.isNotBlank()
-                }
-                when {
-                    activeParties.isEmpty() -> {
-                        localValidationError = "يرجى إضافة طرف آخر واحد على الأقل."
-                        false
-                    }
-                    activeParties.any { it.name.trim().length < 2 } -> {
-                        localValidationError = "يرجى إدخال الاسم الكامل لكل طرف (حرفين على الأقل)."
-                        false
-                    }
-                    activeParties.any { p ->
-                        val hasEmail = p.email.isNotBlank()
-                        val hasPhone = p.localPhone.isNotBlank()
-                        (!hasEmail && !hasPhone) ||
-                            (hasEmail && !p.email.trim().matches(emailRegex)) ||
-                            (hasPhone && !PhoneNumberHelper.isValidE164(PhoneNumberHelper.buildE164(p.country, p.localPhone)))
-                    } -> {
-                        localValidationError = "تأكد من إدخال رقم هاتف صحيح (مع مفتاح الدولة) أو بريد إلكتروني صحيح لكل طرف."
-                        false
-                    }
-                    else -> true
-                }
-            }
-            3 -> true
-            4 -> {
-                val activeWitnesses = witnessesList.filter {
-                    it.name.isNotBlank() || it.email.isNotBlank() || it.localPhone.isNotBlank()
-                }
-                when {
-                    activeWitnesses.any { w ->
-                        w.name.trim().length < 2 ||
-                            (w.email.isBlank() && w.localPhone.isBlank()) ||
-                            (w.email.isNotBlank() && !w.email.trim().matches(emailRegex)) ||
-                            (w.localPhone.isNotBlank() && !PhoneNumberHelper.isValidE164(PhoneNumberHelper.buildE164(w.country, w.localPhone)))
-                    } -> {
-                        localValidationError = "تأكد من صحة اسم وبيانات التواصل (هاتف أو بريد) لكل شاهد مضاف."
-                        false
-                    }
-                    else -> true
-                }
-            }
-            else -> true
-        }
-    }
-
-    fun submitFinal(submitAsPending: Boolean) {
-        if (!validateStep(0) || !validateStep(1) || !validateStep(2) || !validateStep(4)) return
-        if (submitAsPending && !pledgeConfirmed) {
-            localValidationError = "يرجى تأكيد الإقرار قبل إرسال الميثاق للموافقة وإصدار الدعوات."
+    // Fingerprint Authenticator & WhatsApp Sharer (fail-closed without deterministic fallback)
+    fun triggerFingerprint(personKey: String, personName: String, onFinished: (String) -> Unit) {
+        val cleanName = personName.ifBlank { "الطرف" }
+        if (activity == null) {
+            Toast.makeText(context, "تعذّر تهيئة مستشعر البصمة في هذه الشاشة.", Toast.LENGTH_LONG).show()
             return
         }
-        localValidationError = null
-        val targetExisting = activeDraftAgreement ?: editingAgreement?.let { it } ?: autoSavedCloudId?.let {
-            Agreement(id = it, ownerId = currentUserId, agreementCode = previewHash)
+        val challengeHash = AgreementHasher.computeSha256(
+            "$currentUserId|$personKey|$cleanName|${agreementText.take(64)}|${System.currentTimeMillis()}"
+        )
+
+        try {
+            BiometricSigner.authenticateAndSign(
+                activity = activity,
+                uid = "${currentUserId}_$personKey",
+                agreementCode = editingAgreement?.agreementCode?.ifBlank { "MTH" } ?: "MTH",
+                versionHash = challengeHash,
+                onSuccess = { res ->
+                    val finalCode = "BIO-" + res.signatureHex.take(16).uppercase(Locale.US)
+                    onFinished(finalCode)
+                    Toast.makeText(context, "تم توثيق بصمة $cleanName وحفظها بنجاح ✓", Toast.LENGTH_SHORT).show()
+                },
+                onRequireDevicePasskeyFallback = {
+                    Toast.makeText(
+                        context,
+                        "يرجى تفعيل البصمة أو قفل الجهاز لإتمام التوثيق البيومتري.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                },
+                onError = { errMsg ->
+                    Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+                }
+            )
+        } catch (_: Throwable) {
+            Toast.makeText(context, "تعذّر الوصول لمستشعر البصمة على هذا الجهاز.", Toast.LENGTH_LONG).show()
         }
-        val cleanParties = partiesList
-            .map { it.toParty() }
-            .filter { it.name.isNotBlank() && (it.email.isNotBlank() || it.phone.isNotBlank()) }
-        val cleanWitnesses = witnessesList
-            .map { it.toWitness() }
-            .filter { it.name.isNotBlank() && (it.email.isNotBlank() || it.phone.isNotBlank()) }
+    }
+
+    fun shareWhatsApp(personName: String, personRole: String, bioCode: String) {
+        val link = "https://meethaq.app/verify/bio_$bioCode"
+        val agreementTitle = if (agreementText.isNotBlank()) agreementText.take(40) else selectedType.arabicLabel
+        val text = buildString {
+            appendLine("📜 منصة ميثاق MEETHAQ لتوثيق العقود")
+            appendLine("━━━━━━━━━━━━━━━━━━━")
+            appendLine("تم اعتماد وتوثيق بصمة: $personName ($personRole)")
+            appendLine("نوع الميثاق: ${selectedType.arabicLabel}")
+            if (parsedAmount > 0.0) {
+                appendLine("المبلغ: $parsedAmount ${selectedCurrency.arabicLabel}")
+                if (amountInArabicWords.isNotBlank()) {
+                    appendLine("($amountInArabicWords)")
+                }
+            }
+            appendLine("تاريخ الاتفاق: $agreementDate - الوقت: $agreementTime")
+            if (dueDate.isNotBlank()) {
+                appendLine("تاريخ السداد: $dueDate")
+            }
+            appendLine("رمز البصمة المشفرة:")
+            appendLine(bioCode)
+            appendLine("رابط التحقق من البصمة المحفوظة:")
+            appendLine(link)
+            append("━━━━━━━━━━━━━━━━━━━\nاتفاق موثّق.. حق محفوظ.. بلا شهود")
+        }
+
+        try {
+            val sendIntent = Intent(Intent.ACTION_VIEW).apply {
+                data = Uri.parse("https://api.whatsapp.com/send?text=" + java.net.URLEncoder.encode(text, "UTF-8"))
+            }
+            context.startActivity(sendIntent)
+        } catch (_: Exception) {
+            val fallback = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            context.startActivity(Intent.createChooser(fallback, "مشاركة البصمة عبر"))
+        }
+    }
+
+    fun copyLink(bioCode: String, personName: String) {
+        val link = "https://meethaq.app/verify/bio_$bioCode"
+        clipboardManager.setText(AnnotatedString(link))
+        Toast.makeText(context, "تم نسخ رابط بصمة $personName للحافظة بنجاح ✓", Toast.LENGTH_SHORT).show()
+    }
+
+    fun buildIdAttachment(label: String, bitmap: Bitmap?, uri: Uri?): AgreementAttachment? {
+        if (bitmap != null) {
+            val stream = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
+            val bytes = stream.toByteArray()
+            return AgreementAttachment(
+                fileName = "$label.jpg",
+                mimeType = "image/jpeg",
+                sizeBytes = bytes.size.toLong(),
+                sha256Hash = AgreementHasher.computeBytesSha256(bytes)
+            )
+        }
+        if (uri != null) {
+            return try {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                    AgreementAttachment(
+                        fileName = "$label.jpg",
+                        mimeType = mime,
+                        sizeBytes = bytes.size.toLong(),
+                        sha256Hash = AgreementHasher.computeBytesSha256(bytes)
+                    )
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return null
+    }
+
+    fun performSubmit(asDraft: Boolean) {
+        validationError = null
+        onClearFeedback()
+
+        val cleanP1Phone = PhoneNumberHelper.cleanInput(party1Phone)
+        val cleanP2Phone = PhoneNumberHelper.cleanInput(party2Phone)
+        val cleanW1Phone = PhoneNumberHelper.cleanInput(witness1Phone)
+        val cleanW2Phone = PhoneNumberHelper.cleanInput(witness2Phone)
+        val phoneRegex = Regex("^\\+?[0-9]{7,15}$")
+        val cleanDescription = agreementText.trim()
+
+        if (!asDraft) {
+            if (party1Name.isBlank()) {
+                validationError = "يرجى كتابة اسم الطرف الأول"
+                return
+            }
+            if (cleanP1Phone.isBlank() && currentUserEmail.isBlank()) {
+                validationError = "يرجى إدخال رقم هاتف الطرف الأول"
+                return
+            }
+            if (cleanP1Phone.isNotBlank() && !cleanP1Phone.matches(phoneRegex)) {
+                validationError = "صيغة رقم هاتف الطرف الأول غير صحيحة"
+                return
+            }
+            if (party2Name.isBlank()) {
+                validationError = "يرجى كتابة اسم الطرف الثاني"
+                return
+            }
+            if (cleanP2Phone.isBlank()) {
+                validationError = "يرجى إدخال رقم هاتف الطرف الثاني لإرسال الدعوة"
+                return
+            }
+            if (!cleanP2Phone.matches(phoneRegex)) {
+                validationError = "صيغة رقم هاتف الطرف الثاني غير صحيحة (7-15 رقماً)"
+                return
+            }
+            if (cleanDescription.length < 10) {
+                validationError = "يرجى كتابة نص الاتفاق في الخانة رقم 2 (10 أحرف على الأقل)"
+                return
+            }
+            if (witness1Name.isNotBlank() && cleanW1Phone.isBlank()) {
+                validationError = "يرجى إدخال رقم هاتف الشاهد الأول"
+                return
+            }
+            if (cleanW1Phone.isNotBlank() && !cleanW1Phone.matches(phoneRegex)) {
+                validationError = "صيغة رقم هاتف الشاهد الأول غير صحيحة"
+                return
+            }
+            if (witness2Name.isNotBlank() && cleanW2Phone.isBlank()) {
+                validationError = "يرجى إدخال رقم هاتف الشاهد الثاني"
+                return
+            }
+            if (cleanW2Phone.isNotBlank() && !cleanW2Phone.matches(phoneRegex)) {
+                validationError = "صيغة رقم هاتف الشاهد الثاني غير صحيحة"
+                return
+            }
+        } else {
+            if (party2Name.isBlank() || cleanP2Phone.isBlank() || !cleanP2Phone.matches(phoneRegex)) {
+                validationError = "لحفظ المسودة، يرجى كتابة اسم الطرف الثاني ورقم هاتفه الصحيح"
+                return
+            }
+            if (cleanDescription.length < 10) {
+                validationError = "لحفظ المسودة، يرجى كتابة نص الاتفاق (10 أحرف على الأقل)"
+                return
+            }
+            if (cleanP1Phone.isNotBlank() && !cleanP1Phone.matches(phoneRegex)) {
+                validationError = "صيغة رقم هاتف الطرف الأول غير صحيحة"
+                return
+            }
+            if (cleanW1Phone.isNotBlank() && !cleanW1Phone.matches(phoneRegex)) {
+                validationError = "صيغة رقم هاتف الشاهد الأول غير صحيحة"
+                return
+            }
+            if (cleanW2Phone.isNotBlank() && !cleanW2Phone.matches(phoneRegex)) {
+                validationError = "صيغة رقم هاتف الشاهد الثاني غير صحيحة"
+                return
+            }
+        }
+
+        val rawTitle = if (cleanDescription.isNotBlank()) {
+            cleanDescription.lines().firstOrNull()?.take(60).orEmpty()
+        } else {
+            selectedType.arabicLabel
+        }
+        val title = if (rawTitle.length >= 3) rawTitle else selectedType.arabicLabel
+
+        val parties = listOf(
+            Party(
+                uid = editingAgreement?.parties?.getOrNull(0)?.uid ?: currentUserId,
+                name = party1Name.trim().ifBlank { currentUserName.ifBlank { "الطرف الأول" } },
+                email = currentUserEmail,
+                phone = cleanP1Phone,
+                role = party1Role.trim().ifBlank { "الطرف الأول" },
+                biometricVerified = party1FingerprintId != null,
+                credentialId = party1FingerprintId,
+                signatureHash = party1FingerprintId,
+                approved = false
+            ),
+            Party(
+                uid = editingAgreement?.parties?.getOrNull(1)?.uid,
+                name = party2Name.trim(),
+                phone = cleanP2Phone,
+                role = party2Role.trim().ifBlank { "الطرف الثاني" },
+                biometricVerified = party2FingerprintId != null,
+                credentialId = party2FingerprintId,
+                signatureHash = party2FingerprintId,
+                approved = false
+            )
+        )
+
+        val witnessesList = mutableListOf<Witness>()
+        if (witness1Name.isNotBlank() || cleanW1Phone.isNotBlank()) {
+            witnessesList.add(
+                Witness(
+                    name = witness1Name.trim(),
+                    phone = cleanW1Phone,
+                    biometricVerified = witness1FingerprintId != null,
+                    credentialId = witness1FingerprintId,
+                    signatureHash = witness1FingerprintId,
+                    approvedAtMillis = null
+                )
+            )
+        }
+        if (witness2Name.isNotBlank() || cleanW2Phone.isNotBlank()) {
+            witnessesList.add(
+                Witness(
+                    name = witness2Name.trim(),
+                    phone = cleanW2Phone,
+                    biometricVerified = witness2FingerprintId != null,
+                    credentialId = witness2FingerprintId,
+                    signatureHash = witness2FingerprintId,
+                    approvedAtMillis = null
+                )
+            )
+        }
+
+        val combinedAttachments = (
+            editingAgreement?.attachments.orEmpty() +
+                listOfNotNull(
+                    buildIdAttachment("id_party1", party1IdBitmap, party1IdUri),
+                    buildIdAttachment("id_party2", party2IdBitmap, party2IdUri),
+                    buildIdAttachment("id_witness1", witness1IdBitmap, witness1IdUri),
+                    buildIdAttachment("id_witness2", witness2IdBitmap, witness2IdUri)
+                )
+            ).distinctBy { it.sha256Hash }.take(10)
+
+        val combinedAgreementDate = if (agreementTime.isNotBlank()) {
+            "$agreementDate • $agreementTime".trim().take(40)
+        } else {
+            agreementDate.trim().take(40)
+        }
+        val specialTermsList = if (noteInput.isNotBlank()) listOf(noteInput.trim()) else emptyList()
 
         onSaveSubmit(
-            targetExisting?.takeIf { it.ownerId == currentUserId && it.title.isNotBlank() },
-            title.trim(),
+            editingAgreement,
+            title,
             selectedType,
-            description.trim(),
+            cleanDescription,
             parsedAmount,
             selectedCurrency,
-            selectedPaymentMethod,
-            agreementDateText.trim().ifBlank { todayStr },
-            startDateText.trim(),
-            dueDateText.trim(),
-            rightsList.toList(),
-            obligationsList.toList(),
-            specialTermsList.toList(),
-            cleanParties,
-            cleanWitnesses,
-            attachmentsList.toList(),
-            submitAsPending
+            PaymentMethodType.BANK_TRANSFER,
+            combinedAgreementDate,
+            agreementDate.trim().take(40),
+            dueDate.trim().take(40),
+            emptyList(),
+            emptyList(),
+            specialTermsList,
+            parties,
+            witnessesList,
+            combinedAttachments,
+            !asDraft
         )
     }
 
     Box(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 840.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Wizard Header + Progress Bar
+            // Header Bar
             Surface(
-                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, GoldMetallic.copy(alpha = 0.45f))
+                tonalElevation = 3.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = if (editingAgreement != null) Icons.Filled.EditNote else Icons.Filled.Gavel,
-                                contentDescription = null,
-                                tint = GoldMetallic,
-                                modifier = Modifier.size(26.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = if (editingAgreement != null) {
-                                        "تعديل الميثاق (${editingAgreement.agreementCode})"
-                                    } else {
-                                        "معالج صياغة الميثاق (6 خطوات)"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "الخطوة ${currentStep + 1} من 6: ${wizardStepTitles[currentStep]}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = GoldMetallic,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                        IconButton(onClick = onCancelEditing) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
                         }
-                        if (editingAgreement != null) {
-                            TextButton(onClick = onCancelEditing) { Text("إلغاء") }
+                        Column {
+                            Text(
+                                text = if (editingAgreement != null) "تعديل الميثاق" else "صياغة ميثاق موثّق بالبصمة",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = "الخانات الأربع: الأطراف • الاتفاق والمبالغ • الشهود • البصمات",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GoldMetallic
+                            )
                         }
                     }
 
-                    LinearProgressIndicator(
-                        progress = { (currentStep + 1) / 6f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(50))
-                            .testTag("wizard_progress_bar"),
-                        color = GoldMetallic,
-                        trackColor = GoldMetallic.copy(alpha = 0.2f)
-                    )
+                    if (actionFeedback is ActionFeedback.Loading) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = GoldMetallic, strokeWidth = 2.5.dp)
+                    }
+                }
+            }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // Scrollable 4 Sections Form
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                // Validation or repository error banner if any
+                val displayError = validationError ?: (actionFeedback as? ActionFeedback.Error)?.message
+                if (displayError != null) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
                     ) {
-                        wizardStepTitles.forEachIndexed { idx, label ->
-                            val isActive = idx == currentStep
-                            val isDone = idx < currentStep
-                            Surface(
-                                onClick = {
-                                    if (idx <= currentStep || validateStep(currentStep)) {
-                                        localValidationError = null
-                                        currentStep = idx
-                                    }
-                                },
-                                shape = RoundedCornerShape(50),
-                                color = when {
-                                    isActive -> GoldMetallic
-                                    isDone -> EmeraldVerified.copy(alpha = 0.16f)
-                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                },
-                                border = BorderStroke(
-                                    1.dp,
-                                    when {
-                                        isActive -> GoldMetallic
-                                        isDone -> EmeraldVerified.copy(alpha = 0.6f)
-                                        else -> MaterialTheme.colorScheme.outlineVariant
-                                    }
-                                ),
-                                modifier = Modifier.testTag("wizard_step_pill_$idx")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.Info, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+                            Text(
+                                text = displayError,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+
+                // ══════════════════════════════════════════════════════════════════
+                // 1️⃣ الخانة رقم 1: بيانات الأطراف (الطرف الأول والطرف الثاني)
+                // ══════════════════════════════════════════════════════════════════
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("section_parties_card"),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.5.dp, GoldMetallic.copy(alpha = 0.7f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // Section Header
+                        SectionTitleHeader(
+                            number = "1",
+                            title = "خانة رقم 1: تسجيل بيانات الأطراف",
+                            subtitle = "بيانات الطرف الأول والطرف الثاني مع الصفة وتصوير الهوية"
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // ──────── الطرف الأول ────────
+                        Text(
+                            text = "🔹 الطرف الأول (بياناتك أو المنشئ)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = GoldMetallic
+                        )
+
+                        OutlinedTextField(
+                            value = party1Name,
+                            onValueChange = { party1Name = it },
+                            label = { Text("اسم الطرف الأول الكامل *") },
+                            placeholder = { Text("مثال: خالد محمد المطاع") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("party1_name_input")
+                        )
+
+                        OutlinedTextField(
+                            value = party1Phone,
+                            onValueChange = { party1Phone = it },
+                            label = { Text("رقم هاتف الطرف الأول *") },
+                            placeholder = { Text("مثال: 0501234567 أو +966...") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("party1_phone_input")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = party1Role,
+                                onValueChange = { party1Role = it },
+                                label = { Text("مربع صفة الطرف الأول *") },
+                                placeholder = { Text("مثلاً: متسلف، مديون، دائن، مقرض، شريك، عامل...") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("party1_role_input")
+                            )
+
+                            // مربع صغير كاميرا تصوير الهوية اختياري
+                            IdCaptureSmallBox(
+                                label = "هوية الطرف 1",
+                                bitmap = party1IdBitmap,
+                                uri = party1IdUri,
+                                onOpenDialog = { openCaptureDialog("P1") },
+                                onClear = { party1IdBitmap = null; party1IdUri = null },
+                                modifier = Modifier.testTag("party1_camera_box")
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        // ──────── الطرف الثاني ────────
+                        Text(
+                            text = "🔹 الطرف الثاني",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = GoldMetallic
+                        )
+
+                        OutlinedTextField(
+                            value = party2Name,
+                            onValueChange = { party2Name = it },
+                            label = { Text("اسم الطرف الثاني الكامل *") },
+                            placeholder = { Text("مثال: عبد الله أحمد السعيد") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("party2_name_input")
+                        )
+
+                        OutlinedTextField(
+                            value = party2Phone,
+                            onValueChange = { party2Phone = it },
+                            label = { Text("رقم هاتف الطرف الثاني *") },
+                            placeholder = { Text("مثال: 0551234567 أو +967...") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("party2_phone_input")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = party2Role,
+                                onValueChange = { party2Role = it },
+                                label = { Text("مربع صفة الطرف الثاني *") },
+                                placeholder = { Text("مثلاً: مديون، متسلف، مستأجر، عامل، كفيل...") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("party2_role_input")
+                            )
+
+                            // مربع صغير كاميرا تصوير الهوية اختياري
+                            IdCaptureSmallBox(
+                                label = "هوية الطرف 2",
+                                bitmap = party2IdBitmap,
+                                uri = party2IdUri,
+                                onOpenDialog = { openCaptureDialog("P2") },
+                                onClear = { party2IdBitmap = null; party2IdUri = null },
+                                modifier = Modifier.testTag("party2_camera_box")
+                            )
+                        }
+                    }
+                }
+
+                // ══════════════════════════════════════════════════════════════════
+                // 2️⃣ الخانة رقم 2: كتابة الاتفاق والمبالغ والتواريخ
+                // ══════════════════════════════════════════════════════════════════
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("section_agreement_details_card"),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.5.dp, GoldMetallic.copy(alpha = 0.7f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        SectionTitleHeader(
+                            number = "2",
+                            title = "خانة رقم 2: كتابة الاتفاق وتفاصيل المبالغ والتواريخ",
+                            subtitle = "نص الاتفاق، نوع الميثاق بضغطة زر، والمبلغ مع كتابته بالحروف أوتوماتيكياً"
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // زر واحد جامع لخيارات سلف، دين، شركة، اتفاق...
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { showTypePickerMenu = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("agreement_type_selector_button"),
+                                shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(1.5.dp, GoldMetallic)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (isDone) {
-                                        Icon(Icons.Filled.Check, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(14.dp))
-                                    } else {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Description, contentDescription = null, tint = GoldMetallic)
                                         Text(
-                                            text = "${idx + 1}.",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = "نوع الاتفاق: ${selectedType.arabicLabel}",
+                                            style = MaterialTheme.typography.bodyLarge,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (isActive) NavyDeep else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = GoldMetallic
                                         )
                                     }
                                     Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                        color = when {
-                                            isActive -> NavyDeep
-                                            isDone -> EmeraldVerified
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = "تغيير ▼",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = GoldMetallic
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showTypePickerMenu,
+                                onDismissRequest = { showTypePickerMenu = false }
+                            ) {
+                                AgreementType.entries.forEach { typeItem ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = typeItem.arabicLabel,
+                                                fontWeight = if (selectedType == typeItem) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (selectedType == typeItem) GoldMetallic else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedType = typeItem
+                                            showTypePickerMenu = false
                                         }
                                     )
                                 }
                             }
                         }
-                    }
 
-                    if (autoSaveStatus != null) {
+                        // كتابة نص الاتفاق
+                        OutlinedTextField(
+                            value = agreementText,
+                            onValueChange = { agreementText = it },
+                            label = { Text("كتابة نص الاتفاق والبنود بالتفصيل *") },
+                            placeholder = {
+                                Text("اكتب هنا بنود الاتفاق والالتزامات المتبادلة بدقة، مثال:\nاتفق الطرفان على أن يدفع الطرف الأول للطرف الثاني مبلغ وقدره...")
+                            },
+                            minLines = 4,
+                            maxLines = 10,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("agreement_text_input")
+                        )
+
+                        // خانة كتابة المبلغ واختيار العملة
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Filled.CloudDone, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(14.dp))
-                            Text(
-                                text = autoSaveStatus!!,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = EmeraldVerified
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Local Auto-Saved Draft Restore Banner
-            savedLocalDraft?.let { draft ->
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = GoldMetallic.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, GoldMetallic)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Filled.Restore, contentDescription = null, tint = GoldMetallic)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "توجد مسودة محفوظة تلقائياً",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = draft.title.ifBlank { "مسودة بدون عنوان" },
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        TextButton(
-                            onClick = {
-                                title = draft.title
-                                selectedType = draft.type
-                                description = draft.description
-                                selectedCurrency = draft.currency
-                                amountText = draft.amountText
-                                selectedPaymentMethod = draft.paymentMethod
-                                agreementDateText = draft.agreementDate.ifBlank { todayStr }
-                                startDateText = draft.startDate
-                                dueDateText = draft.dueDate
-                                rightsList.clear(); rightsList.addAll(draft.rights)
-                                obligationsList.clear(); obligationsList.addAll(draft.obligations)
-                                specialTermsList.clear(); specialTermsList.addAll(draft.specialTerms)
-                                if (draft.parties.isNotEmpty()) {
-                                    partiesList.clear()
-                                    partiesList.addAll(draft.parties.map { PartyFormItem.fromParty(it) })
-                                }
-                                witnessesList.clear()
-                                witnessesList.addAll(draft.witnesses.map { WitnessFormItem.fromWitness(it) })
-                                attachmentsList.clear()
-                                attachmentsList.addAll(draft.attachments)
-                                currentStep = draft.stepIndex.coerceIn(0, 5)
-                                savedLocalDraft = null
-                            }
-                        ) { Text("استعادة") }
-                        TextButton(
-                            onClick = {
-                                DraftAutoSaveStore.clear(context, currentUserId)
-                                savedLocalDraft = null
-                            }
-                        ) { Text("تجاهل") }
-                    }
-                }
-            }
-
-            if (!editingAgreement?.editRequestNote.isNullOrBlank()) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = EditOrange.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, EditOrange.copy(alpha = 0.45f))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "ملاحظة طلب التعديل:",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = EditOrange,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = editingAgreement?.editRequestNote.orEmpty(),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-            }
-
-            // STEP CONTENT
-            when (currentStep) {
-                0 -> {
-                    // Step 1: 10 Types, Title, Description
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = "1. نوع الميثاق والعنوان (${AgreementType.entries.size} أنواع متاحة)",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = GoldMetallic,
-                                fontWeight = FontWeight.Bold
-                            )
-
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                AgreementType.entries.forEach { t ->
-                                    val selected = selectedType == t
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = { selectedType = t },
-                                        label = { Text(t.arabicLabel) },
-                                        modifier = Modifier.testTag("type_chip_${t.name.lowercase()}"),
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = GoldMetallic,
-                                            selectedLabelColor = NavyDeep
-                                        )
-                                    )
-                                }
-                            }
-
                             OutlinedTextField(
-                                value = title,
-                                onValueChange = {
-                                    title = it.take(160)
-                                    localValidationError = null
-                                },
-                                label = { Text("عنوان الميثاق *") },
-                                placeholder = { Text("مثال: عقد شراكة تجارية أو اتفاقية بيع وتوريد") },
+                                value = amountInput,
+                                onValueChange = { amountInput = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                                label = { Text("خانة كتابة المبلغ *") },
+                                placeholder = { Text("مثال: 5000") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("create_title_input"),
-                                shape = MaterialTheme.shapes.medium
+                                    .weight(1.5f)
+                                    .testTag("amount_number_input")
                             )
 
-                            OutlinedTextField(
-                                value = description,
-                                onValueChange = {
-                                    description = it.take(5000)
-                                    localValidationError = null
-                                },
-                                label = { Text("الوصف والملخص التنفيذي للاتفاق *") },
-                                placeholder = { Text("اشرح موضوع الميثاق ونطاقه بوضوح (10 أحرف على الأقل)…") },
-                                minLines = 4,
-                                maxLines = 8,
-                                supportingText = { Text("${description.length} / 5000 حرف") },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("create_description_input"),
-                                shape = MaterialTheme.shapes.medium
-                            )
-                        }
-                    }
-                }
-
-                1 -> {
-                    // Step 2: Currency (inc. YER), Amount, Dates, Payment Method
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = "2. المبالغ المالية، طريقة السداد، والتواريخ",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = GoldMetallic,
-                                fontWeight = FontWeight.Bold
-                            )
-
-                            Text("العملة", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                CurrencyCode.entries.forEach { curr ->
-                                    FilterChip(
-                                        selected = selectedCurrency == curr,
-                                        onClick = { selectedCurrency = curr },
-                                        label = { Text("${curr.arabicLabel} (${curr.symbol})") },
-                                        modifier = Modifier.testTag("currency_chip_${curr.name.lowercase()}"),
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = GoldMetallic,
-                                            selectedLabelColor = NavyDeep
-                                        )
-                                    )
-                                }
-                            }
-
-                            if (selectedCurrency != CurrencyCode.NONE) {
-                                OutlinedTextField(
-                                    value = amountText,
-                                    onValueChange = { input ->
-                                        val ascii = PhoneNumberHelper.toAsciiDigits(input)
-                                        if (ascii.all { it.isDigit() || it == '.' }) {
-                                            amountText = ascii.take(15)
-                                            localValidationError = null
-                                        }
-                                    },
-                                    label = { Text("المبلغ الإجمالي (${selectedCurrency.symbol})") },
-                                    placeholder = { Text("0") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            // زر اختيار العملة
+                            Box(modifier = Modifier.weight(1f)) {
+                                OutlinedButton(
+                                    onClick = { showCurrencyMenu = true },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .testTag("create_amount_input"),
-                                    shape = MaterialTheme.shapes.medium
-                                )
-                            }
-
-                            OutlinedTextField(
-                                value = agreementDateText,
-                                onValueChange = { agreementDateText = it.take(40) },
-                                label = { Text("تاريخ تحرير الاتفاق *") },
-                                placeholder = { Text("2026-11-21") },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("create_agreement_date_input"),
-                                shape = MaterialTheme.shapes.medium
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = startDateText,
-                                    onValueChange = { startDateText = it.take(40) },
-                                    label = { Text("تاريخ بداية الالتزام") },
-                                    placeholder = { Text("2026-11-22") },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("create_start_date_input"),
-                                    shape = MaterialTheme.shapes.medium
-                                )
-                                OutlinedTextField(
-                                    value = dueDateText,
-                                    onValueChange = { dueDateText = it.take(40) },
-                                    label = { Text("تاريخ الاستحقاق") },
-                                    placeholder = { Text("2026-12-31") },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("create_due_date_input"),
-                                    shape = MaterialTheme.shapes.medium
-                                )
-                            }
-
-                            Text("طريقة السداد", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                PaymentMethodType.entries.forEach { pm ->
-                                    FilterChip(
-                                        selected = selectedPaymentMethod == pm,
-                                        onClick = { selectedPaymentMethod = pm },
-                                        label = { Text(pm.arabicLabel) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = GoldMetallic,
-                                            selectedLabelColor = NavyDeep
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                2 -> {
-                    // Step 3: Parties (Creator defaulted as Party 1 + additional parties)
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "3. الأطراف المشاركة",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = GoldMetallic,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (partiesList.size < 5) {
-                                    TextButton(
-                                        onClick = {
-                                            partiesList.add(PartyFormItem(role = "طرف مشارك"))
-                                        },
-                                        modifier = Modifier.testTag("add_party_button")
-                                    ) {
-                                        Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("إضافة طرف")
-                                    }
-                                }
-                            }
-
-                            // Creator locked as Party #1
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = EmeraldVerified.copy(alpha = 0.08f),
-                                border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.4f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        .height(56.dp)
+                                        .testTag("currency_selector_button"),
+                                    shape = MaterialTheme.shapes.small,
+                                    border = BorderStroke(1.dp, GoldMetallic.copy(alpha = 0.8f))
                                 ) {
-                                    Icon(Icons.Filled.Person, contentDescription = null, tint = EmeraldVerified)
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(
-                                            text = "الطرف #1: $currentUserName (المنشئ — تلقائياً)",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold
+                                            text = selectedCurrency.symbol,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = GoldMetallic
                                         )
-                                        val contactInfo = listOfNotNull(
-                                            currentUserPhone.takeIf { it.isNotBlank() },
-                                            currentUserEmail.takeIf { it.isNotBlank() }
-                                        ).joinToString(" • ")
-                                        if (contactInfo.isNotBlank()) {
-                                            Text(
-                                                text = contactInfo,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
+                                        Text(
+                                            text = selectedCurrency.arabicLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
-                            }
 
-                            partiesList.forEachIndexed { index, party ->
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "الطرف #${index + 2}",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        if (partiesList.size > 1) {
-                                            IconButton(onClick = { partiesList.removeAt(index) }) {
-                                                Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف الطرف")
+                                DropdownMenu(
+                                    expanded = showCurrencyMenu,
+                                    onDismissRequest = { showCurrencyMenu = false }
+                                ) {
+                                    CurrencyCode.entries.forEach { cur ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(cur.symbol, fontWeight = FontWeight.Bold, color = GoldMetallic)
+                                                    Text(cur.arabicLabel)
+                                                }
+                                            },
+                                            onClick = {
+                                                selectedCurrency = cur
+                                                showCurrencyMenu = false
                                             }
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedTextField(
-                                            value = party.name,
-                                            onValueChange = { partiesList[index] = party.copy(name = it.take(120)) },
-                                            label = { Text("الاسم الكامل *") },
-                                            singleLine = true,
-                                            modifier = Modifier
-                                                .weight(1.4f)
-                                                .testTag("create_party_name_$index")
-                                        )
-                                        OutlinedTextField(
-                                            value = party.role,
-                                            onValueChange = { partiesList[index] = party.copy(role = it.take(60)) },
-                                            label = { Text("الدور") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
                                         )
                                     }
-
-                                    PhoneCountryPickerField(
-                                        selectedCountry = party.country,
-                                        onCountrySelected = { c -> partiesList[index] = party.copy(country = c) },
-                                        localPhone = party.localPhone,
-                                        onLocalPhoneChange = { ph -> partiesList[index] = party.copy(localPhone = ph) },
-                                        label = "رقم هاتف الطرف (يُرسل إليه رابط الدعوة)",
-                                        testTagPrefix = "create_party_phone_$index"
-                                    )
-
-                                    OutlinedTextField(
-                                        value = party.email,
-                                        onValueChange = { partiesList[index] = party.copy(email = it.take(150)) },
-                                        label = { Text("البريد الإلكتروني (اختياري إذا أُدخل الهاتف)") },
-                                        placeholder = { Text("partner@gmail.com") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("create_party_email_$index")
-                                    )
-
-                                    if (index < partiesList.lastIndex) HorizontalDivider()
                                 }
                             }
                         }
-                    }
-                }
 
-                3 -> {
-                    // Step 4: Rights, Obligations, Special Terms
-                    ClauseListEditorCard(
-                        title = "الحقوق (Rights)",
-                        placeholder = "أضف حقاً مكفولاً في الميثاق…",
-                        items = rightsList,
-                        inputValue = newRightInput,
-                        onInputChange = { newRightInput = it },
-                        onAddItem = {
-                            val trimmed = newRightInput.trim()
-                            if (trimmed.isNotEmpty() && rightsList.size < 20) {
-                                rightsList.add(trimmed)
-                                newRightInput = ""
-                            }
-                        },
-                        onRemoveAt = { rightsList.removeAt(it) },
-                        testTagPrefix = "rights"
-                    )
-
-                    ClauseListEditorCard(
-                        title = "الالتزامات (Obligations)",
-                        placeholder = "أضف التزاماً متفقاً عليه…",
-                        items = obligationsList,
-                        inputValue = newObligationInput,
-                        onInputChange = { newObligationInput = it },
-                        onAddItem = {
-                            val trimmed = newObligationInput.trim()
-                            if (trimmed.isNotEmpty() && obligationsList.size < 20) {
-                                obligationsList.add(trimmed)
-                                newObligationInput = ""
-                            }
-                        },
-                        onRemoveAt = { obligationsList.removeAt(it) },
-                        testTagPrefix = "obligations"
-                    )
-
-                    ClauseListEditorCard(
-                        title = "الشروط الخاصة (Special Terms)",
-                        placeholder = "أضف شرطاً خاصاً أو جزائياً…",
-                        items = specialTermsList,
-                        inputValue = newSpecialTermInput,
-                        onInputChange = { newSpecialTermInput = it },
-                        onAddItem = {
-                            val trimmed = newSpecialTermInput.trim()
-                            if (trimmed.isNotEmpty() && specialTermsList.size < 20) {
-                                specialTermsList.add(trimmed)
-                                newSpecialTermInput = ""
-                            }
-                        },
-                        onRemoveAt = { specialTermsList.removeAt(it) },
-                        testTagPrefix = "special_terms"
-                    )
-                }
-
-                4 -> {
-                    // Step 5: Optional Witnesses & Document Attachments (PDF/JPG/PNG <= 10MB)
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        // مربع يكتب المبلغ بالحروف أوتوماتيكياً (Tafqeet)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("tafqeet_auto_box"),
+                            shape = MaterialTheme.shapes.medium,
+                            color = NavyPrimary.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, GoldMetallic.copy(alpha = 0.5f))
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Filled.Groups, contentDescription = null, tint = GoldMetallic, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = GoldMetallic, modifier = Modifier.size(16.dp))
                                     Text(
-                                        text = "الشهود (اختياري — بحد أقصى 4)",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = GoldMetallic,
-                                        fontWeight = FontWeight.Bold
+                                        text = "مربع كتابة المبلغ بالحروف أوتوماتيكياً:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = GoldMetallic
                                     )
                                 }
-                                if (witnessesList.size < 4) {
-                                    TextButton(
-                                        onClick = { witnessesList.add(WitnessFormItem()) },
-                                        modifier = Modifier.testTag("add_witness_button")
-                                    ) {
-                                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("إضافة شاهد")
-                                    }
-                                }
-                            }
 
-                            if (witnessesList.isEmpty()) {
-                                Text(
-                                    text = "اتفاق موثّق.. حق محفوظ.. بلا شهود — ويمكنك إضافة شهود اختياريين عند الحاجة.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                witnessesList.forEachIndexed { index, witness ->
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "الشاهد #${index + 1}",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            IconButton(onClick = { witnessesList.removeAt(index) }) {
-                                                Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف الشاهد")
-                                            }
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            OutlinedTextField(
-                                                value = witness.name,
-                                                onValueChange = { witnessesList[index] = witness.copy(name = it.take(120)) },
-                                                label = { Text("اسم الشاهد *") },
-                                                singleLine = true,
-                                                modifier = Modifier.weight(1.3f)
-                                            )
-                                            OutlinedTextField(
-                                                value = witness.nationalId,
-                                                onValueChange = { witnessesList[index] = witness.copy(nationalId = it.take(30)) },
-                                                label = { Text("الهوية (اختياري)") },
-                                                singleLine = true,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                        PhoneCountryPickerField(
-                                            selectedCountry = witness.country,
-                                            onCountrySelected = { c -> witnessesList[index] = witness.copy(country = c) },
-                                            localPhone = witness.localPhone,
-                                            onLocalPhoneChange = { ph -> witnessesList[index] = witness.copy(localPhone = ph) },
-                                            label = "رقم هاتف الشاهد",
-                                            testTagPrefix = "create_witness_phone_$index"
-                                        )
-                                        OutlinedTextField(
-                                            value = witness.email,
-                                            onValueChange = { witnessesList[index] = witness.copy(email = it.take(150)) },
-                                            label = { Text("البريد الإلكتروني (اختياري)") },
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        if (index < witnessesList.lastIndex) HorizontalDivider()
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Attachments Card (PDF, JPG, PNG max 10MB + SHA-256 fingerprint)
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                if (amountInArabicWords.isNotBlank()) {
                                     Text(
-                                        text = "المرفقات المؤمّنة (PDF / JPG / PNG)",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = GoldMetallic,
-                                        fontWeight = FontWeight.Bold
+                                        text = amountInArabicWords,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
+                                } else {
                                     Text(
-                                        text = "الحد الأقصى لحجم الملف 10MB — تُوثَّق ببصمة SHA-256 لكل مرفق.",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = "اكتب المبلغ في الخانة أعلاه ليتم تفقيطه وكتابته بالحروف فوراً.",
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-
-                            OutlinedButton(
-                                onClick = {
-                                    attachmentPickerLauncher.launch(
-                                        arrayOf("application/pdf", "image/jpeg", "image/png")
-                                    )
-                                },
-                                enabled = !isProcessingAttachment && attachmentsList.size < 10,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("add_attachment_button"),
-                                border = BorderStroke(1.dp, GoldMetallic)
-                            ) {
-                                if (isProcessingAttachment) {
-                                    CircularProgressIndicator(color = GoldMetallic, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("جارٍ فحص وتوثيق بصمة الملف…", color = GoldMetallic)
-                                } else {
-                                    Icon(Icons.Filled.AttachFile, contentDescription = null, tint = GoldMetallic)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("إرفاق مستند أو صورة (حتى 10MB)", color = GoldMetallic, fontWeight = FontWeight.Bold)
-                                }
-                            }
-
-                            if (attachmentsList.isEmpty()) {
-                                Text(
-                                    text = "لم تُضَف مرفقات بعد (اختياري).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                attachmentsList.forEachIndexed { idx, att ->
-                                    Surface(
-                                        shape = MaterialTheme.shapes.small,
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (att.mimeType == "application/pdf") {
-                                                    Icons.Filled.PictureAsPdf
-                                                } else {
-                                                    Icons.Filled.Image
-                                                },
-                                                contentDescription = null,
-                                                tint = GoldMetallic
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = att.fileName,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${formatFileSize(att.sizeBytes)} • SHA-256: ${att.sha256Hash.take(14)}…",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            IconButton(onClick = { attachmentsList.removeAt(idx) }) {
-                                                Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف المرفق")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                         }
-                    }
-                }
 
-                5 -> {
-                    // Step 6: Final Review & Save Draft / Send for Approval
-                    Surface(
-                        shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.5.dp, GoldMetallic.copy(alpha = 0.55f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "6. المراجعة النهائية قبل التوثيق",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = GoldMetallic,
-                                fontWeight = FontWeight.Bold
-                            )
-                            ReviewLine("العنوان", title)
-                            ReviewLine("نوع الميثاق", selectedType.arabicLabel)
-                            ReviewLine("المبلغ", formatCurrencyAmount(parsedAmount, selectedCurrency))
-                            ReviewLine("طريقة السداد", selectedPaymentMethod.arabicLabel)
-                            ReviewLine("تاريخ الاتفاق", agreementDateText.ifBlank { todayStr })
-                            if (startDateText.isNotBlank() || dueDateText.isNotBlank()) {
-                                ReviewLine("المدة", "${startDateText.ifBlank { "—" }} ← ${dueDateText.ifBlank { "—" }}")
-                            }
-                            ReviewLine("الأطراف المدعوون", "${partiesList.count { it.name.isNotBlank() }} + أنت (المنشئ)")
-                            ReviewLine(
-                                "البنود المفصلة",
-                                "${rightsList.size} حقوق • ${obligationsList.size} التزامات • ${specialTermsList.size} شروط خاصة"
-                            )
-                            ReviewLine("الشهود والمرفقات", "${witnessesList.count { it.name.isNotBlank() }} شهود • ${attachmentsList.size} مرفقات")
-                        }
-                    }
-
-                    // SHA-256 Preview Box
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
+                        // تاريخ الاتفاق والوقت وتاريخ السداد
                         Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Filled.Fingerprint, contentDescription = null, tint = GoldMetallic, modifier = Modifier.size(22.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "بصمة التشفير المتوقعة (SHA-256)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = previewHash.take(36) + "…",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
+                            OutlinedTextField(
+                                value = agreementDate,
+                                onValueChange = { agreementDate = it },
+                                label = { Text("تاريخ الاتفاق *") },
+                                trailingIcon = {
+                                    TextButton(onClick = { showDatePicker(agreementDate) { agreementDate = it } }) {
+                                        Text("تغيير", style = MaterialTheme.typography.labelSmall, color = GoldMetallic)
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
 
-                    // Commitment Checkbox
-                    Surface(
-                        onClick = { pledgeConfirmed = !pledgeConfirmed },
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(
-                            1.dp,
-                            if (pledgeConfirmed) GoldMetallic else MaterialTheme.colorScheme.outlineVariant
+                            OutlinedTextField(
+                                value = agreementTime,
+                                onValueChange = { agreementTime = it },
+                                label = { Text("الوقت *") },
+                                trailingIcon = {
+                                    TextButton(onClick = { showTimePicker { agreementTime = it } }) {
+                                        Text("تغيير", style = MaterialTheme.typography.labelSmall, color = GoldMetallic)
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = dueDate,
+                            onValueChange = { dueDate = it },
+                            label = { Text("تاريخ السداد / إنهاء الاتفاق") },
+                            placeholder = { Text("مثال: 2026-12-31") },
+                            trailingIcon = {
+                                TextButton(onClick = { showDatePicker(if (dueDate.isNotBlank()) dueDate else todayStr) { dueDate = it } }) {
+                                    Text("اختيار", style = MaterialTheme.typography.labelSmall, color = GoldMetallic)
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                    ) {
-                        Row(
+
+                        // مربع ملاحظة
+                        OutlinedTextField(
+                            value = noteInput,
+                            onValueChange = { noteInput = it },
+                            label = { Text("مربع ملاحظة (اختياري)") },
+                            placeholder = { Text("أي ملاحظات إضافية، سندات ضمان، طريقة التسليم، إلخ...") },
+                            minLines = 2,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Checkbox(
-                                checked = pledgeConfirmed,
-                                onCheckedChange = { pledgeConfirmed = it },
-                                modifier = Modifier.testTag("create_pledge_checkbox"),
-                                colors = CheckboxDefaults.colors(checkedColor = GoldMetallic)
-                            )
-                            Text(
-                                text = "أقرّ بصحة جميع البنود والأطراف أعلاه، وأعلم أن إرسال الميثاق للموافقة يُنشئ روابط دعوة صالحة لمدة 7 أيام ويقفل النسخة بعد الاعتماد.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
+                                .testTag("note_input")
+                        )
                     }
                 }
-            }
 
-            // Validation / Error Banner
-            val errorToShow = localValidationError ?: (actionFeedback as? ActionFeedback.Error)?.message
-            if (errorToShow != null) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
+                // ══════════════════════════════════════════════════════════════════
+                // 3️⃣ الخانة رقم 3: الشهود
+                // ══════════════════════════════════════════════════════════════════
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("section_witnesses_card"),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.5.dp, GoldMetallic.copy(alpha = 0.7f))
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.ErrorOutline,
-                            contentDescription = "تنبيه",
-                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        SectionTitleHeader(
+                            number = "3",
+                            title = "خانة رقم 3: الشهود",
+                            subtitle = "الشاهد الأول والشاهد الثاني مع الاسم ورقم الهاتف وتصوير الهوية (اختياري)"
                         )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // ──────── الشاهد الأول ────────
                         Text(
-                            text = errorToShow,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer
+                            text = "🔹 الشاهد الأول",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = GoldMetallic
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = witness1Name,
+                                    onValueChange = { witness1Name = it },
+                                    label = { Text("اسم الشاهد الأول") },
+                                    placeholder = { Text("مثال: سالم ناصر العتيبي") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                OutlinedTextField(
+                                    value = witness1Phone,
+                                    onValueChange = { witness1Phone = it },
+                                    label = { Text("رقم هاتف الشاهد الأول") },
+                                    placeholder = { Text("05XXXXXXXX") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            // مربع كاميرا تصوير الهوية اختياري
+                            IdCaptureSmallBox(
+                                label = "هوية شاهد 1",
+                                bitmap = witness1IdBitmap,
+                                uri = witness1IdUri,
+                                onOpenDialog = { openCaptureDialog("W1") },
+                                onClear = { witness1IdBitmap = null; witness1IdUri = null },
+                                modifier = Modifier.testTag("witness1_camera_box")
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        // ──────── الشاهد الثاني ────────
+                        Text(
+                            text = "🔹 الشاهد الثاني",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = GoldMetallic
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = witness2Name,
+                                    onValueChange = { witness2Name = it },
+                                    label = { Text("اسم الشاهد الثاني") },
+                                    placeholder = { Text("مثال: فهد عبد الرحمن القحطاني") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                OutlinedTextField(
+                                    value = witness2Phone,
+                                    onValueChange = { witness2Phone = it },
+                                    label = { Text("رقم هاتف الشاهد الثاني") },
+                                    placeholder = { Text("05XXXXXXXX") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            // مربع كاميرا تصوير الهوية اختياري
+                            IdCaptureSmallBox(
+                                label = "هوية شاهد 2",
+                                bitmap = witness2IdBitmap,
+                                uri = witness2IdUri,
+                                onOpenDialog = { openCaptureDialog("W2") },
+                                onClear = { witness2IdBitmap = null; witness2IdUri = null },
+                                modifier = Modifier.testTag("witness2_camera_box")
+                            )
+                        }
+                    }
+                }
+
+                // ══════════════════════════════════════════════════════════════════
+                // 4️⃣ الخانة رقم 4: التوثيق ببصمة الإصبع
+                // ══════════════════════════════════════════════════════════════════
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("section_fingerprint_card"),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.5.dp, GoldMetallic.copy(alpha = 0.7f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        SectionTitleHeader(
+                            number = "4",
+                            title = "خانة رقم 4: التوثيق ببصمة الإصبع",
+                            subtitle = "وضع البصمة، حفظها في شريحة الأمان، نسخ رابط البصمة، والمشاركة عبر واتساب"
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // 1. بصمة إصبع الطرف الأول
+                        FingerprintItemCard(
+                            roleTitle = "الطرف الأول",
+                            personName = party1Name.ifBlank { "الطرف الأول" },
+                            personRole = party1Role.ifBlank { "طرف أول" },
+                            bioCode = party1FingerprintId,
+                            onPlaceFingerprint = {
+                                triggerFingerprint("P1", party1Name) { code ->
+                                    party1FingerprintId = code
+                                }
+                            },
+                            onCopyLink = { code -> copyLink(code, party1Name) },
+                            onShareWhatsApp = { code -> shareWhatsApp(party1Name, party1Role, code) }
+                        )
+
+                        // 2. بصمة إصبع الطرف الثاني
+                        FingerprintItemCard(
+                            roleTitle = "الطرف الثاني",
+                            personName = party2Name.ifBlank { "الطرف الثاني" },
+                            personRole = party2Role.ifBlank { "طرف ثانٍ" },
+                            bioCode = party2FingerprintId,
+                            onPlaceFingerprint = {
+                                triggerFingerprint("P2", party2Name) { code ->
+                                    party2FingerprintId = code
+                                }
+                            },
+                            onCopyLink = { code -> copyLink(code, party2Name) },
+                            onShareWhatsApp = { code -> shareWhatsApp(party2Name, party2Role, code) }
+                        )
+
+                        // 3. بصمة الشاهد الأول
+                        FingerprintItemCard(
+                            roleTitle = "الشاهد الأول",
+                            personName = witness1Name.ifBlank { "الشاهد الأول" },
+                            personRole = "شاهد أول",
+                            bioCode = witness1FingerprintId,
+                            onPlaceFingerprint = {
+                                triggerFingerprint("W1", witness1Name) { code ->
+                                    witness1FingerprintId = code
+                                }
+                            },
+                            onCopyLink = { code -> copyLink(code, witness1Name) },
+                            onShareWhatsApp = { code -> shareWhatsApp(witness1Name, "شاهد أول", code) }
+                        )
+
+                        // 4. بصمة الشاهد الثاني
+                        FingerprintItemCard(
+                            roleTitle = "الشاهد الثاني",
+                            personName = witness2Name.ifBlank { "الشاهد الثاني" },
+                            personRole = "شاهد ثانٍ",
+                            bioCode = witness2FingerprintId,
+                            onPlaceFingerprint = {
+                                triggerFingerprint("W2", witness2Name) { code ->
+                                    witness2FingerprintId = code
+                                }
+                            },
+                            onCopyLink = { code -> copyLink(code, witness2Name) },
+                            onShareWhatsApp = { code -> shareWhatsApp(witness2Name, "شاهد ثانٍ", code) }
                         )
                     }
                 }
-            }
 
-            // Navigation / Action Buttons Bar
-            if (currentStep < 5) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                // ─────────────────────────────────────────────────────────────
+                // الأزرار الختامية: الحفظ والاعتماد
+                // ─────────────────────────────────────────────────────────────
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp, bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (currentStep > 0) {
-                        OutlinedButton(
-                            onClick = {
-                                localValidationError = null
-                                currentStep -= 1
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                                .testTag("wizard_prev_button"),
-                            border = BorderStroke(1.dp, GoldMetallic)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = GoldMetallic, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("السابق", color = GoldMetallic, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
                     Button(
-                        onClick = {
-                            if (validateStep(currentStep)) {
-                                localValidationError = null
-                                currentStep += 1
-                            }
-                        },
+                        onClick = { performSubmit(asDraft = false) },
                         modifier = Modifier
-                            .weight(1.4f)
-                            .height(52.dp)
-                            .testTag("wizard_next_button"),
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .testTag("submit_agreement_button"),
+                        shape = MaterialTheme.shapes.large,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = GoldMetallic,
                             contentColor = NavyDeep
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp)
+                    ) {
+                        Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "حفظ واعتماد الميثاق بالبصمات المشفرة",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
                         )
-                    ) {
-                        Text("التالي: ${wizardStepTitles[currentStep + 1]}", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { submitFinal(submitAsPending = false) },
-                            enabled = !isSubmitting,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                                .testTag("create_draft_button"),
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, GoldMetallic)
-                        ) {
-                            Icon(Icons.Filled.Save, contentDescription = null, tint = GoldMetallic, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("حفظ كمسودة", color = GoldMetallic, fontWeight = FontWeight.Bold)
-                        }
-
-                        Button(
-                            onClick = { submitFinal(submitAsPending = true) },
-                            enabled = !isSubmitting,
-                            modifier = Modifier
-                                .weight(1.4f)
-                                .height(54.dp)
-                                .testTag("create_submit_button"),
-                            shape = MaterialTheme.shapes.medium,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = GoldMetallic,
-                                contentColor = NavyDeep
-                            )
-                        ) {
-                            if (actionFeedback is ActionFeedback.Loading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = NavyDeep,
-                                    strokeWidth = 2.5.dp
-                                )
-                            } else {
-                                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("إرسال للموافقة", fontWeight = FontWeight.Bold)
-                            }
-                        }
                     }
 
-                    TextButton(
-                        onClick = {
-                            localValidationError = null
-                            currentStep -= 1
-                        },
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    OutlinedButton(
+                        onClick = { performSubmit(asDraft = true) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("save_draft_button"),
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
-                        Text("العودة للخطوة السابقة")
+                        Icon(Icons.Filled.Save, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "حفظ كمسودة للمتابعة لاحقاً",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(24.dp))
         }
     }
-}
 
-internal suspend fun inspectAndHashAttachment(
-    context: Context,
-    uri: Uri
-): Result<AgreementAttachment> = withContext(Dispatchers.IO) {
-    try {
-        val resolver = context.applicationContext.contentResolver
-        val mime = resolver.getType(uri)?.lowercase(Locale.US).orEmpty()
-        var displayName = "attachment"
-        var declaredSize = -1L
-
-        resolver.query(uri, null, null, null, null)?.use { cursor ->
-            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-            if (cursor.moveToFirst()) {
-                if (nameIdx >= 0) displayName = cursor.getString(nameIdx) ?: displayName
-                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) declaredSize = cursor.getLong(sizeIdx)
+    // Modal to choose camera vs gallery for ID capture
+    if (showCaptureSourceDialog) {
+        AlertDialog(
+            onDismissRequest = { showCaptureSourceDialog = false },
+            title = {
+                Text("تصوير بطاقة الهوية (اختياري)", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text("اختر طريقة التقاط صورة الهوية للطرف المختار:")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCaptureSourceDialog = false
+                        cameraLauncher.launch(null)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GoldMetallic, contentColor = NavyDeep)
+                ) {
+                    Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("الكاميرا 📸", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        showCaptureSourceDialog = false
+                        galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                ) {
+                    Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("المعرض 🖼️")
+                }
             }
-        }
-
-        val resolvedMime = when {
-            mime in ALLOWED_MIME_TYPES -> mime
-            displayName.endsWith(".pdf", ignoreCase = true) -> "application/pdf"
-            displayName.endsWith(".jpg", ignoreCase = true) ||
-                displayName.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
-            displayName.endsWith(".png", ignoreCase = true) -> "image/png"
-            else -> ""
-        }
-
-        if (resolvedMime !in ALLOWED_MIME_TYPES) {
-            return@withContext Result.failure(
-                IllegalArgumentException("نوع الملف غير مدعوم. يُسمح فقط بملفات PDF و JPG و PNG.")
-            )
-        }
-        if (declaredSize > MAX_ATTACHMENT_BYTES) {
-            return@withContext Result.failure(
-                IllegalArgumentException("حجم الملف يتجاوز الحد الأقصى المسموح (10 ميجابايت).")
-            )
-        }
-
-        val bytes = resolver.openInputStream(uri)?.use { stream ->
-            val buffer = stream.readBytes()
-            if (buffer.size.toLong() > MAX_ATTACHMENT_BYTES) {
-                return@withContext Result.failure(
-                    IllegalArgumentException("حجم الملف يتجاوز الحد الأقصى المسموح (10 ميجابايت).")
-                )
-            }
-            buffer
-        } ?: return@withContext Result.failure(
-            IllegalStateException("تعذّر قراءة محتوى الملف المختار.")
         )
-
-        val sha256 = AgreementHasher.computeBytesSha256(bytes)
-        Result.success(
-            AgreementAttachment(
-                fileName = displayName.take(120),
-                mimeType = resolvedMime,
-                sizeBytes = bytes.size.toLong(),
-                sha256Hash = sha256
-            )
-        )
-    } catch (e: Exception) {
-        Result.failure(e)
     }
 }
 
-private fun formatFileSize(bytes: Long): String {
-    return when {
-        bytes < 1024L -> "$bytes B"
-        bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
-        else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
-    }
-}
+// ─────────────────────────────────────────────────────────────────────────────
+// Reusable UI Components for the 4 Sections
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun ReviewLine(label: String, value: String) {
+private fun SectionTitleHeader(
+    number: String,
+    title: String,
+    subtitle: String
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold
-        )
+        Surface(
+            shape = CircleShape,
+            color = GoldMetallic,
+            modifier = Modifier.size(38.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = number,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = NavyDeep
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
 @Composable
-private fun ClauseListEditorCard(
-    title: String,
-    placeholder: String,
-    items: List<String>,
-    inputValue: String,
-    onInputChange: (String) -> Unit,
-    onAddItem: () -> Unit,
-    onRemoveAt: (Int) -> Unit,
-    testTagPrefix: String
+private fun IdCaptureSmallBox(
+    label: String,
+    bitmap: Bitmap?,
+    uri: Uri?,
+    onOpenDialog: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
+        modifier = modifier
+            .size(72.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { if (bitmap == null && uri == null) onOpenDialog() },
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        border = BorderStroke(
+            1.dp,
+            if (bitmap != null || uri != null) EmeraldVerified else MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            when {
+                bitmap != null -> {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = label,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    IconButton(
+                        onClick = onClear,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(22.dp)
+                            .background(CrimsonRejected, CircleShape)
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "حذف", tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                }
+                uri != null -> {
+                    AsyncImage(
+                        model = uri,
+                        contentDescription = label,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    IconButton(
+                        onClick = onClear,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(22.dp)
+                            .background(CrimsonRejected, CircleShape)
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "حذف", tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                }
+                else -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AddAPhoto,
+                            contentDescription = "تصوير هوية",
+                            tint = GoldMetallic,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "الهوية 📷",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FingerprintItemCard(
+    roleTitle: String,
+    personName: String,
+    personRole: String,
+    bioCode: String?,
+    onPlaceFingerprint: () -> Unit,
+    onCopyLink: (String) -> Unit,
+    onShareWhatsApp: (String) -> Unit
+) {
+    val isSaved = bioCode != null
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = if (isSaved) EmeraldVerified.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(
+            1.dp,
+            if (isSaved) EmeraldVerified.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant
+        )
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = GoldMetallic,
-                fontWeight = FontWeight.Bold
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
-                    value = inputValue,
-                    onValueChange = { onInputChange(it.take(300)) },
-                    placeholder = { Text(placeholder) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("${testTagPrefix}_input")
-                )
-                Button(
-                    onClick = onAddItem,
-                    enabled = inputValue.isNotBlank() && items.size < 20,
-                    modifier = Modifier
-                        .height(52.dp)
-                        .testTag("${testTagPrefix}_add_button"),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = GoldMetallic,
-                        contentColor = NavyDeep
+                Column {
+                    Text(
+                        text = "بصمة إصبع: $roleTitle",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = GoldMetallic
                     )
+                    Text(
+                        text = "$personName ($personRole)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                // زر وضع البصمة
+                Button(
+                    onClick = onPlaceFingerprint,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isSaved) EmeraldVerified else GoldMetallic,
+                        contentColor = if (isSaved) Color.White else NavyDeep
+                    ),
+                    shape = MaterialTheme.shapes.small
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = "إضافة بند")
+                    Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isSaved) "إعادة البصمة" else "ضع البصمة 👆",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
 
-            if (items.isEmpty()) {
-                Text(
-                    text = "لم تُضَف بنود بعد (اختياري).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                items.forEachIndexed { idx, item ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+            // مربع حفظ البصمة
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = if (isSaved) EmeraldVerified.copy(alpha = 0.15f) else Color.Gray.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, if (isSaved) EmeraldVerified.copy(alpha = 0.5f) else Color.Gray.copy(alpha = 0.3f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isSaved) Icons.Filled.CheckCircle else Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = if (isSaved) EmeraldVerified else Color.Gray,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (isSaved) {
+                            "تم حفظ البصمة بنجاح في شريحة الأمان ✓ ($bioCode)"
+                        } else {
+                            "مربع حفظ البصمة: (بانتظار الضغط على زر وضع البصمة بالأعلى)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = if (isSaved) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isSaved) EmeraldVerified else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // أزرار نسخ الرابط ومشاركة واتساب
+            if (isSaved && bioCode != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onCopyLink(bioCode) },
+                        modifier = Modifier.weight(1f),
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, GoldMetallic)
                     ) {
-                        Text(
-                            text = "${idx + 1}. $item",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { onRemoveAt(idx) }) {
-                            Icon(
-                                imageVector = Icons.Filled.DeleteOutline,
-                                contentDescription = "حذف البند"
-                            )
-                        }
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = GoldMetallic, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("نسخ رابط البصمة", style = MaterialTheme.typography.labelMedium, color = GoldMetallic)
                     }
-                    if (idx < items.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    Button(
+                        onClick = { onShareWhatsApp(bioCode) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF25D366),
+                            contentColor = Color.White
+                        ),
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("مشاركة واتساب", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

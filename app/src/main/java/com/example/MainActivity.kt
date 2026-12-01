@@ -32,7 +32,6 @@ import com.example.ui.theme.MeethaqTheme
 import com.example.ui.viewmodel.MeethaqViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
-import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,7 +44,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ensureFirebase()
+        configureAppCheck(this, intent)
         try {
             enableEdgeToEdge()
         } catch (e: Throwable) {
@@ -66,27 +65,10 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun ensureFirebase() {
-        try {
-            if (FirebaseApp.getApps(this).isEmpty()) {
-                val options = FirebaseOptions.Builder()
-                    .setApplicationId("1:492893012879:android:6971178760e546aa9981fa")
-                    .setApiKey("AIzaSyBCYhGua7HRznZb9mUIDjx0-vgR9cn7H-0")
-                    .setProjectId("gen-lang-client-0199534867")
-                    .setGcmSenderId("492893012879")
-                    .setStorageBucket("gen-lang-client-0199534867.firebasestorage.app")
-                    .build()
-                FirebaseApp.initializeApp(this, options)
-                android.util.Log.i("MainActivity", "FirebaseApp initialized via fallback options.")
-            }
-        } catch (e: Throwable) {
-            android.util.Log.e("MainActivity", "Failed to initialize FirebaseApp", e)
-        }
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        configureAppCheck(this, intent)
         try {
             extractInviteToken(intent.dataString)?.let { token ->
                 pendingInviteTokenFlow.value = token
@@ -189,17 +171,8 @@ fun AppNavigation(
                         val app = checkNotNull(this[APPLICATION_KEY]) {
                             "APPLICATION_KEY missing from CreationExtras"
                         }
-                        val databaseId = try {
-                            app.getString(R.string.firestore_database_id)
-                        } catch (_: Exception) {
-                            "ai-studio-android-meethaq-004c6469-042b-420a-85ea-1dfcb68163c7"
-                        }
-                        val db = try {
-                            FirebaseFirestore.getInstance(databaseId)
-                        } catch (e: Exception) {
-                            android.util.Log.w("MainActivity", "Using default Firestore instance", e)
-                            FirebaseFirestore.getInstance()
-                        }
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
                         MeethaqViewModel(
                             repository = AgreementRepository(db),
                             appContext = app.applicationContext,

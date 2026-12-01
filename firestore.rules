@@ -43,6 +43,7 @@ service cloud.firestore {
     function isUserVerifiedInList(emails) {
       let tokenEmail = request.auth.token.get('email', '');
       return isSignedIn() &&
+             request.auth.token.get('email_verified', false) == true &&
              tokenEmail is string &&
              tokenEmail.size() > 0 &&
              emails is list &&
@@ -59,23 +60,19 @@ service cloud.firestore {
     }
 
     function isAgreementMember(data) {
-      let tokenPhone = request.auth.token.get('phone_number', '');
       return isSignedIn() && (
         data.ownerId == request.auth.uid ||
         (data.participantUids is list && request.auth.uid in data.participantUids) ||
         isUserVerifiedInList(data.participantEmails) ||
-        isPhoneVerifiedInList(data.get('participantPhones', [])) ||
-        (tokenPhone != '' && 'participantPhones' in data && tokenPhone in data.participantPhones)
+        isPhoneVerifiedInList(data.get('participantPhones', []))
       );
     }
 
     function isSubcollectionMember(data) {
-      let tokenPhone = request.auth.token.get('phone_number', '');
       return isSignedIn() && (
         (data.participantUids is list && request.auth.uid in data.participantUids) ||
         isUserVerifiedInList(data.participantEmails) ||
-        isPhoneVerifiedInList(data.get('participantPhones', [])) ||
-        (tokenPhone != '' && 'participantPhones' in data && tokenPhone in data.participantPhones)
+        isPhoneVerifiedInList(data.get('participantPhones', []))
       );
     }
 
@@ -86,6 +83,21 @@ service cloud.firestore {
              (parties.size() < 4 || parties[3].approved == true) &&
              (parties.size() < 5 || parties[4].approved == true) &&
              (parties.size() < 6 || parties[5].approved == true);
+    }
+
+    function noPreApprovedOtherParties(parties) {
+      return (parties.size() < 2 || parties[1].get('approved', false) == false) &&
+             (parties.size() < 3 || parties[2].get('approved', false) == false) &&
+             (parties.size() < 4 || parties[3].get('approved', false) == false) &&
+             (parties.size() < 5 || parties[4].get('approved', false) == false) &&
+             (parties.size() < 6 || parties[5].get('approved', false) == false);
+    }
+
+    function noPreApprovedWitnesses(witnesses) {
+      return (witnesses.size() < 1 || witnesses[0].get('approvedAtMillis', null) == null) &&
+             (witnesses.size() < 2 || witnesses[1].get('approvedAtMillis', null) == null) &&
+             (witnesses.size() < 3 || witnesses[2].get('approvedAtMillis', null) == null) &&
+             (witnesses.size() < 4 || witnesses[3].get('approvedAtMillis', null) == null);
     }
 
     function allWitnessesApproved(witnesses) {
@@ -189,6 +201,16 @@ service cloud.firestore {
              ]);
     }
 
+    function isPaymentConfirmationSynced(agreementId, paymentId, inData, exData) {
+      let payBefore = get(/databases/$(database)/documents/agreements/$(agreementId)/payments/$(paymentId)).data;
+      let payAfter = getAfter(/databases/$(database)/documents/agreements/$(agreementId)/payments/$(paymentId)).data;
+      return payBefore.status == 'PENDING_CONFIRMATION' &&
+             payAfter.status in ['CONFIRMED', 'PARTIAL_CONFIRMED'] &&
+             payAfter.confirmedAmount is number &&
+             payAfter.confirmedAmount > 0 &&
+             inData.paidTotal == exData.get('paidTotal', 0) + payAfter.confirmedAmount;
+    }
+
     function isAgreementUpdateAllowed(inData, exData, agreementId) {
       return isAgreementMember(exData) &&
              inData.ownerId == exData.ownerId &&
@@ -204,10 +226,9 @@ service cloud.firestore {
                  request.auth.uid == exData.ownerId &&
                  !('lockedAt' in exData) &&
                  !('approvedSnapshot' in exData) &&
-                 !('lockedAt' in exData) &&
                  !inData.diff(exData).affectedKeys().hasAny([
                    'ownerId', 'ownerName', 'ownerEmail', 'ownerPhone', 'agreementCode',
-                   'paidTotal', 'approvedSnapshot', 'approvedHash', 'lastAppliedAmendmentId', 'lockedAt', 'createdAt'
+                   'paidTotal', 'lastConfirmedPaymentId', 'approvedSnapshot', 'approvedHash', 'lastAppliedAmendmentId', 'lockedAt', 'createdAt'
                  ])
                ) ||
                // 2. Request edits while PENDING
@@ -246,13 +267,14 @@ service cloud.firestore {
                  inData.status == 'APPROVED' &&
                  isAmendmentApplyAllowed(inData, exData, agreementId)
                ) ||
-               // 6. Authoritative confirmed-payment total increment
+               // 6. Authoritative confirmed-payment total increment (atomically linked to confirmed payment)
                (
                  exData.status in ['PENDING', 'APPROVED', 'DISPUTED'] &&
                  inData.status == exData.status &&
                  ('paidTotal' in inData) && inData.paidTotal is number &&
-                 (!('paidTotal' in exData) || inData.paidTotal >= exData.paidTotal) &&
-                 inData.diff(exData).affectedKeys().hasOnly(['paidTotal', 'updatedAt'])
+                 ('lastConfirmedPaymentId' in inData) && isValidId(inData.lastConfirmedPaymentId) &&
+                 isPaymentConfirmationSynced(agreementId, inData.lastConfirmedPaymentId, inData, exData) &&
+                 inData.diff(exData).affectedKeys().hasOnly(['paidTotal', 'lastConfirmedPaymentId', 'updatedAt'])
                ) ||
                // 7. Dispute or Expiration transition
                (
@@ -370,6 +392,7 @@ service cloud.firestore {
                        incoming().userId == uid &&
                        incoming().keys().hasAll(['userId', 'fullName', 'phoneVerified', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'photoURL', 'phoneVerified', 'biometricCredentialId', 'preferredTheme', 'createdAt', 'updatedAt']) &&
+                       (incoming().phoneVerified == false || isVerifiedPhone(incoming().get('phone', ''))) &&
                        isValidUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -377,6 +400,7 @@ service cloud.firestore {
                        request.auth.uid == uid &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
+                       (incoming().phoneVerified == existing().phoneVerified || (incoming().phoneVerified == true && isVerifiedPhone(incoming().get('phone', '')))) &&
                        isValidUserProfile(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'phone', 'photoURL', 'phoneVerified', 'biometricCredentialId', 'preferredTheme', 'updatedAt']);
 
@@ -388,6 +412,8 @@ service cloud.firestore {
                          isValidId(docId) &&
                          request.auth.uid == uid &&
                          incoming().userId == uid &&
+                         incoming().keys().hasAll(['userId', 'title', 'category', 'referenceCode', 'sha256Hash', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'category', 'referenceCode', 'notes', 'sha256Hash', 'createdAt', 'updatedAt']) &&
                          isValidVaultDoc(incoming(), uid);
         allow update: if isSignedIn() &&
                          isValidId(docId) &&
@@ -405,6 +431,9 @@ service cloud.firestore {
                          isValidId(sid) &&
                          request.auth.uid == uid &&
                          incoming().userId == uid &&
+                         incoming().revoked == false &&
+                         incoming().keys().hasAll(['userId', 'device', 'userAgent', 'ipHash', 'revoked', 'lastSeenAt', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'device', 'userAgent', 'ipHash', 'revoked', 'lastSeenAt', 'createdAt']) &&
                          isValidSession(incoming(), uid);
         allow update: if isSignedIn() &&
                          isValidId(sid) &&
@@ -421,8 +450,8 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(agreementId) && isAgreementMember(existing());
       allow list: if isSignedIn() && (
         (request.auth.uid in resource.data.participantUids) ||
-        (request.auth.token.email_verified == true && request.auth.token.email is string && request.auth.token.email.lower() in resource.data.participantEmails) ||
-        (request.auth.token.phone_number is string && 'participantPhones' in resource.data && request.auth.token.phone_number in resource.data.participantPhones)
+        (request.auth.token.get('email_verified', false) == true && request.auth.token.email is string && request.auth.token.email.lower() in resource.data.participantEmails) ||
+        (request.auth.token.get('phone_number', '') is string && request.auth.token.get('phone_number', '') != '' && 'participantPhones' in resource.data && request.auth.token.phone_number in resource.data.participantPhones)
       );
 
       allow create: if isSignedIn() &&
@@ -445,9 +474,10 @@ service cloud.firestore {
                        isValidAgreement(incoming()) &&
                        incoming().ownerId == request.auth.uid &&
                        (isVerifiedEmail(incoming().ownerEmail) ||
-                         ('ownerPhone' in incoming() && isVerifiedPhone(incoming().ownerPhone)) ||
-                         request.auth.token.phone_number is string) &&
+                         ('ownerPhone' in incoming() && isVerifiedPhone(incoming().ownerPhone))) &&
                        incoming().status in ['DRAFT', 'PENDING'] &&
+                       noPreApprovedOtherParties(incoming().parties) &&
+                       noPreApprovedWitnesses(incoming().witnesses) &&
                        (!('paidTotal' in incoming()) || incoming().paidTotal == 0) &&
                        (request.auth.uid in incoming().participantUids) &&
                        !('approvedSnapshot' in incoming()) &&
@@ -460,17 +490,102 @@ service cloud.firestore {
 
       allow delete: if false;
 
-      // [Fix 1] Approvals and Signatures strictly managed by Cloud Functions (Admin SDK) -> allow write: if false;
+      // Per-agreement OTP verification challenges (zero-trust transactional constraints)
       match /approvals/{approvalId} {
         allow get: if isSignedIn() && isValidId(agreementId) && isValidId(approvalId) && isSubcollectionMember(existing());
         allow list: if isSignedIn() && isValidId(agreementId) && (request.auth.uid in resource.data.participantUids);
-        allow write: if false;
+
+        allow create: if isSignedIn() &&
+                         isValidId(agreementId) &&
+                         isValidId(approvalId) &&
+                         exists(/databases/$(database)/documents/agreements/$(agreementId)) &&
+                         isAgreementMember(get(/databases/$(database)/documents/agreements/$(agreementId)).data) &&
+                         incoming().keys().hasAll([
+                           'agreementId', 'targetUid', 'targetIdentifier', 'otpHash', 'otpSalt',
+                           'attempts', 'maxAttempts', 'used', 'verified', 'expiresAtMillis',
+                           'participantUids', 'participantEmails', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'agreementId', 'targetUid', 'targetIdentifier', 'otpHash', 'otpSalt',
+                           'attempts', 'maxAttempts', 'used', 'verified', 'verifiedAt',
+                           'expiresAtMillis', 'participantUids', 'participantEmails',
+                           'participantPhones', 'createdAt'
+                         ]) &&
+                         incoming().agreementId == agreementId &&
+                         incoming().targetUid == request.auth.uid &&
+                         incoming().targetIdentifier is string && incoming().targetIdentifier.size() >= 1 && incoming().targetIdentifier.size() <= 150 &&
+                         incoming().otpHash is string && incoming().otpHash.size() == 64 &&
+                         incoming().otpSalt is string && incoming().otpSalt.size() >= 8 && incoming().otpSalt.size() <= 64 &&
+                         incoming().attempts == 0 &&
+                         incoming().maxAttempts == 5 &&
+                         incoming().used == false &&
+                         incoming().verified == false &&
+                         !('verifiedAt' in incoming()) &&
+                         incoming().expiresAtMillis is int &&
+                         incoming().expiresAtMillis > request.time.toMillis() &&
+                         isSubcollectionMember(incoming()) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+        allow update: if isSignedIn() &&
+                         isValidId(agreementId) &&
+                         isValidId(approvalId) &&
+                         existing().targetUid == request.auth.uid &&
+                         existing().used == false &&
+                         existing().attempts < existing().maxAttempts &&
+                         request.time.toMillis() <= existing().expiresAtMillis &&
+                         incoming().agreementId == existing().agreementId &&
+                         incoming().targetUid == existing().targetUid &&
+                         incoming().targetIdentifier == existing().targetIdentifier &&
+                         incoming().otpHash == existing().otpHash &&
+                         incoming().otpSalt == existing().otpSalt &&
+                         incoming().maxAttempts == existing().maxAttempts &&
+                         incoming().expiresAtMillis == existing().expiresAtMillis &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().attempts is int &&
+                         incoming().attempts >= existing().attempts &&
+                         incoming().attempts <= existing().attempts + 1 &&
+                         incoming().attempts <= existing().maxAttempts &&
+                         incoming().used is bool &&
+                         incoming().verified is bool &&
+                         (!incoming().verified || (incoming().used == true && ('verifiedAt' in incoming()) && incoming().verifiedAt is timestamp && incoming().verifiedAt <= request.time)) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['attempts', 'used', 'verified', 'verifiedAt']);
+
+        allow delete: if false;
       }
 
+      // Append-only Cryptographic Signature Proof Records
       match /signatures/{signatureId} {
         allow get: if isSignedIn() && isValidId(agreementId) && isValidId(signatureId) && isSubcollectionMember(existing());
         allow list: if isSignedIn() && isValidId(agreementId) && (request.auth.uid in resource.data.participantUids);
-        allow write: if false;
+
+        allow create: if isSignedIn() &&
+                         isValidId(agreementId) &&
+                         isValidId(signatureId) &&
+                         exists(/databases/$(database)/documents/agreements/$(agreementId)) &&
+                         get(/databases/$(database)/documents/agreements/$(agreementId)).data.status == 'PENDING' &&
+                         isAgreementMember(get(/databases/$(database)/documents/agreements/$(agreementId)).data) &&
+                         incoming().keys().hasAll([
+                           'agreementId', 'userId', 'signerName', 'role', 'versionId',
+                           'versionHash', 'phoneVerified', 'biometricVerified',
+                           'verificationMethod', 'ipHash', 'uaHash',
+                           'participantUids', 'participantEmails', 'signedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'agreementId', 'userId', 'signerName', 'role', 'versionId',
+                           'versionHash', 'phoneVerified', 'biometricVerified', 'credentialId',
+                           'signatureHex', 'verificationMethod', 'ipHash', 'uaHash',
+                           'participantUids', 'participantEmails', 'participantPhones', 'signedAt'
+                         ]) &&
+                         incoming().agreementId == agreementId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().signerName is string && incoming().signerName.size() >= 1 && incoming().signerName.size() <= 120 &&
+                         incoming().role in ['PARTY', 'WITNESS'] &&
+                         (incoming().phoneVerified == true || incoming().biometricVerified == true) &&
+                         incoming().versionHash is string && incoming().versionHash.size() == 64 &&
+                         incoming().signedAt is timestamp && incoming().signedAt <= request.time &&
+                         isSubcollectionMember(incoming());
+
+        allow update, delete: if false;
       }
 
       // Unanimous Amendments against APPROVED agreements
@@ -478,11 +593,12 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(agreementId) && isValidId(amendmentId) && isSubcollectionMember(existing());
         allow list: if isSignedIn() && isValidId(agreementId) && (request.auth.uid in resource.data.participantUids);
         allow list: if isSignedIn() && isValidId(agreementId) &&
-                      request.auth.token.email_verified == true &&
+                      request.auth.token.get('email_verified', false) == true &&
                       request.auth.token.email is string &&
                       (request.auth.token.email.lower() in resource.data.participantEmails);
         allow list: if isSignedIn() && isValidId(agreementId) &&
-                      request.auth.token.phone_number is string &&
+                      request.auth.token.get('phone_number', '') is string &&
+                      request.auth.token.get('phone_number', '') != '' &&
                       ('participantPhones' in resource.data) &&
                       (request.auth.token.phone_number in resource.data.participantPhones);
 
@@ -495,6 +611,7 @@ service cloud.firestore {
                          isValidAmendment(incoming(), agreementId) &&
                          isSubcollectionMember(incoming()) &&
                          exists(/databases/$(database)/documents/agreements/$(agreementId)) &&
+                         isAgreementMember(get(/databases/$(database)/documents/agreements/$(agreementId)).data) &&
                          get(/databases/$(database)/documents/agreements/$(agreementId)).data.status == 'APPROVED';
 
         allow update: if isSignedIn() &&
@@ -502,6 +619,8 @@ service cloud.firestore {
                          isValidId(amendmentId) &&
                          existing().status == 'PENDING' &&
                          isSubcollectionMember(existing()) &&
+                         exists(/databases/$(database)/documents/agreements/$(agreementId)) &&
+                         isAgreementMember(get(/databases/$(database)/documents/agreements/$(agreementId)).data) &&
                          incoming().proposedByUid == existing().proposedByUid &&
                          incoming().baseVersionId == existing().baseVersionId &&
                          incoming().proposedTitle == existing().proposedTitle &&
@@ -517,16 +636,17 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // [Fix 2] Payments creation allowed for recording, but update strictly disallowed from client (handled via confirmPayment Cloud Function)
+      // Payments with strict dual-proof recipient/witness confirmation rules
       match /payments/{paymentId} {
         allow get: if isSignedIn() && isValidId(agreementId) && isValidId(paymentId) && isSubcollectionMember(existing());
         allow list: if isSignedIn() && isValidId(agreementId) && (request.auth.uid in resource.data.participantUids);
         allow list: if isSignedIn() && isValidId(agreementId) &&
-                      request.auth.token.email_verified == true &&
+                      request.auth.token.get('email_verified', false) == true &&
                       request.auth.token.email is string &&
                       (request.auth.token.email.lower() in resource.data.participantEmails);
         allow list: if isSignedIn() && isValidId(agreementId) &&
-                      request.auth.token.phone_number is string &&
+                      request.auth.token.get('phone_number', '') is string &&
+                      request.auth.token.get('phone_number', '') != '' &&
                       ('participantPhones' in resource.data) &&
                       (request.auth.token.phone_number in resource.data.participantPhones);
 
@@ -545,13 +665,45 @@ service cloud.firestore {
                            'status', 'participantUids', 'participantEmails', 'participantPhones', 'createdAt'
                          ]) &&
                          incoming().recordedBy == request.auth.uid &&
+                         incoming().confirmedBy == [request.auth.uid] &&
+                         (!('confirmedAmount' in incoming()) || incoming().confirmedAmount == 0) &&
+                         (!('witnessOtpVerified' in incoming()) || incoming().witnessOtpVerified == false) &&
                          incoming().status == 'PENDING_CONFIRMATION' &&
                          isValidPayment(incoming(), agreementId) &&
                          isSubcollectionMember(incoming()) &&
-                         exists(/databases/$(database)/documents/agreements/$(agreementId));
+                         exists(/databases/$(database)/documents/agreements/$(agreementId)) &&
+                         isAgreementMember(get(/databases/$(database)/documents/agreements/$(agreementId)).data);
 
-        // [Fix 2] Payments cannot be updated directly from client; use confirmPayment Cloud Function
-        allow update: if false;
+        allow update: if isSignedIn() &&
+                         isValidId(agreementId) &&
+                         isValidId(paymentId) &&
+                         existing().status == 'PENDING_CONFIRMATION' &&
+                         isSubcollectionMember(existing()) &&
+                         exists(/databases/$(database)/documents/agreements/$(agreementId)) &&
+                         isAgreementMember(get(/databases/$(database)/documents/agreements/$(agreementId)).data) &&
+                         incoming().agreementId == existing().agreementId &&
+                         incoming().recordedBy == existing().recordedBy &&
+                         incoming().amount == existing().amount &&
+                         incoming().paidAt == existing().paidAt &&
+                         incoming().method == existing().method &&
+                         incoming().receiptReference == existing().receiptReference &&
+                         incoming().participantUids == existing().participantUids &&
+                         incoming().participantEmails == existing().participantEmails &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidPayment(incoming(), agreementId) &&
+                         (request.auth.uid in incoming().confirmedBy) &&
+                         (request.auth.uid != existing().recordedBy ||
+                           (incoming().get('witnessOtpVerified', false) == true && incoming().get('witnessUid', '') == request.auth.uid)) &&
+                         (
+                           (incoming().status == 'CONFIRMED' && incoming().get('confirmationMode', '') == 'FULL' && incoming().get('confirmedAmount', -1) == existing().amount) ||
+                           (incoming().status == 'PARTIAL_CONFIRMED' && incoming().get('confirmationMode', '') == 'PARTIAL' && incoming().get('confirmedAmount', 0) > 0 && incoming().get('confirmedAmount', 0) < existing().amount) ||
+                           (incoming().status == 'NOT_RECEIVED' && incoming().get('confirmationMode', '') == 'NOT_RECEIVED' && incoming().get('confirmedAmount', -1) == 0)
+                         ) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'confirmedBy', 'confirmedAmount', 'confirmationMode', 'confirmationNote',
+                           'witnessUid', 'witnessOtpVerified', 'status'
+                         ]);
+
         allow delete: if false;
       }
 
@@ -559,11 +711,12 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(agreementId) && isValidId(disputeId) && isSubcollectionMember(existing());
         allow list: if isSignedIn() && isValidId(agreementId) && (request.auth.uid in resource.data.participantUids);
         allow list: if isSignedIn() && isValidId(agreementId) &&
-                      request.auth.token.email_verified == true &&
+                      request.auth.token.get('email_verified', false) == true &&
                       request.auth.token.email is string &&
                       (request.auth.token.email.lower() in resource.data.participantEmails);
         allow list: if isSignedIn() && isValidId(agreementId) &&
-                      request.auth.token.phone_number is string &&
+                      request.auth.token.get('phone_number', '') is string &&
+                      request.auth.token.get('phone_number', '') != '' &&
                       ('participantPhones' in resource.data) &&
                       (request.auth.token.phone_number in resource.data.participantPhones);
 
@@ -584,7 +737,8 @@ service cloud.firestore {
                          incoming().status == 'OPEN' &&
                          isValidDispute(incoming(), agreementId) &&
                          isSubcollectionMember(incoming()) &&
-                         existsAfter(/databases/$(database)/documents/agreements/$(agreementId));
+                         existsAfter(/databases/$(database)/documents/agreements/$(agreementId)) &&
+                         isAgreementMember(getAfter(/databases/$(database)/documents/agreements/$(agreementId)).data);
 
         allow update: if isSignedIn() &&
                          isValidId(agreementId) &&
@@ -604,11 +758,12 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(agreementId) && isValidId(auditId) && isSubcollectionMember(existing());
         allow list: if isSignedIn() && isValidId(agreementId) && (request.auth.uid in resource.data.participantUids);
         allow list: if isSignedIn() && isValidId(agreementId) &&
-                      request.auth.token.email_verified == true &&
+                      request.auth.token.get('email_verified', false) == true &&
                       request.auth.token.email is string &&
                       (request.auth.token.email.lower() in resource.data.participantEmails);
         allow list: if isSignedIn() && isValidId(agreementId) &&
-                      request.auth.token.phone_number is string &&
+                      request.auth.token.get('phone_number', '') is string &&
+                      request.auth.token.get('phone_number', '') != '' &&
                       ('participantPhones' in resource.data) &&
                       (request.auth.token.phone_number in resource.data.participantPhones);
 
@@ -625,7 +780,8 @@ service cloud.firestore {
                          ]) &&
                          isValidAuditLog(incoming(), agreementId) &&
                          isSubcollectionMember(incoming()) &&
-                         existsAfter(/databases/$(database)/documents/agreements/$(agreementId));
+                         existsAfter(/databases/$(database)/documents/agreements/$(agreementId)) &&
+                         isAgreementMember(getAfter(/databases/$(database)/documents/agreements/$(agreementId)).data);
 
         allow update, delete: if false;
       }
@@ -642,11 +798,12 @@ service cloud.firestore {
       );
       allow list: if isSignedIn() && resource.data.inviterUid == request.auth.uid;
       allow list: if isSignedIn() &&
-                    request.auth.token.email_verified == true &&
+                    request.auth.token.get('email_verified', false) == true &&
                     request.auth.token.email is string &&
                     resource.data.inviteeEmail == request.auth.token.email.lower();
       allow list: if isSignedIn() &&
-                    request.auth.token.phone_number is string &&
+                    request.auth.token.get('phone_number', '') is string &&
+                    request.auth.token.get('phone_number', '') != '' &&
                     resource.data.inviteePhone == request.auth.token.phone_number;
 
       allow create: if isSignedIn() &&
@@ -663,7 +820,8 @@ service cloud.firestore {
                        incoming().inviterUid == request.auth.uid &&
                        !('usedAt' in incoming()) &&
                        isValidInvitation(incoming()) &&
-                       existsAfter(/databases/$(database)/documents/agreements/$(incoming().agreementId));
+                       existsAfter(/databases/$(database)/documents/agreements/$(incoming().agreementId)) &&
+                       isAgreementMember(getAfter(/databases/$(database)/documents/agreements/$(incoming().agreementId)).data);
 
       allow update: if isSignedIn() &&
                        isValidId(token) &&
@@ -677,13 +835,29 @@ service cloud.firestore {
     }
 
     match /certificates/{publicId} {
-      allow get: if isValidId(publicId);
+      allow get: if isValidId(publicId) && publicId.size() >= 16;
       allow list, write: if false;
     }
 
     match /inheritanceRequests/{reqId} {
       allow get, list: if isSignedIn() && resource.data.requesterUid == request.auth.uid;
-      allow create: if isSignedIn() && isValidId(reqId) && incoming().requesterUid == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       isValidId(reqId) &&
+                       incoming().keys().hasAll([
+                         'requesterUid', 'requesterName', 'deceasedEmailOrPhone',
+                         'legalReason', 'documents', 'status', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'requesterUid', 'requesterName', 'deceasedEmailOrPhone',
+                         'legalReason', 'documents', 'status', 'createdAt'
+                       ]) &&
+                       incoming().requesterUid == request.auth.uid &&
+                       incoming().requesterName is string && incoming().requesterName.size() >= 1 && incoming().requesterName.size() <= 120 &&
+                       incoming().deceasedEmailOrPhone is string && incoming().deceasedEmailOrPhone.size() >= 3 && incoming().deceasedEmailOrPhone.size() <= 150 &&
+                       incoming().legalReason is string && incoming().legalReason.size() >= 10 && incoming().legalReason.size() <= 2000 &&
+                       incoming().documents is list && incoming().documents.size() <= 10 &&
+                       incoming().status == 'PENDING_REVIEW' &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
       allow update, delete: if false;
     }
   }

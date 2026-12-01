@@ -117,16 +117,8 @@ fun InvitePublicScreen(
         }
     }
     val repository = remember(context) {
-        val dbId = try {
-            context.applicationContext.getString(R.string.firestore_database_id)
-        } catch (_: Throwable) {
-            "ai-studio-android-meethaq-004c6469-042b-420a-85ea-1dfcb68163c7"
-        }
-        val db = try {
-            FirebaseFirestore.getInstance(dbId)
-        } catch (_: Throwable) {
-            FirebaseFirestore.getInstance()
-        }
+        val dbId = context.applicationContext.getString(R.string.firestore_database_id)
+        val db = FirebaseFirestore.getInstance(dbId)
         AgreementRepository(db)
     }
 
@@ -397,7 +389,7 @@ fun InvitePublicScreen(
                                 ) {
                                     Icon(Icons.Filled.Gavel, contentDescription = null, tint = GoldMetallic, modifier = Modifier.size(18.dp))
                                     Text(
-                                        text = "البريد المدعو: ${inv.inviteeEmail}",
+                                        text = "البريد المدعو: ${maskEmailForInvite(inv.inviteeEmail)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -616,4 +608,14 @@ private fun InviteErrorStatusCard(
             }
         }
     }
+}
+
+private fun maskEmailForInvite(email: String): String {
+    val trimmed = email.trim()
+    val atIdx = trimmed.indexOf('@')
+    if (atIdx <= 0) return "***"
+    val local = trimmed.substring(0, atIdx)
+    val domain = trimmed.substring(atIdx)
+    val visible = local.take(2)
+    return "$visible***$domain"
 }

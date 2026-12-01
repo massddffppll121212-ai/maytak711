@@ -522,7 +522,14 @@ fun AccountScreen(
     // Change password state (/settings/security)
     var newPasswordInput by remember { mutableStateOf("") }
     var confirmPasswordInput by remember { mutableStateOf("") }
-    val hasPasswordProvider = remember { AuthManager.hasPasswordProvider(Firebase.auth.currentUser) }
+    val hasPasswordProvider = remember {
+        val currentUser = try {
+            Firebase.auth.currentUser
+        } catch (_: Throwable) {
+            null
+        }
+        AuthManager.hasPasswordProvider(currentUser)
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),

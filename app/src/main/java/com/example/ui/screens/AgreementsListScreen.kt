@@ -60,7 +60,8 @@ fun AgreementsListScreen(
     onSearchQueryChange: (String) -> Unit,
     onAgreementClick: (String) -> Unit,
     onCreateAgreementClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    currentUserPhone: String = ""
 ) {
     Box(
         modifier = modifier.fillMaxSize(),
@@ -244,6 +245,7 @@ fun AgreementsListScreen(
                                     agreement = agreement,
                                     currentUserEmail = currentUserEmail,
                                     currentUserId = currentUserId,
+                                    currentUserPhone = currentUserPhone,
                                     onClick = { onAgreementClick(agreement.id) }
                                 )
                             }

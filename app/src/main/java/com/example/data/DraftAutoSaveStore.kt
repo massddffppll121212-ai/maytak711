@@ -20,6 +20,7 @@ data class LocalDraftSnapshot(
     val amountText: String = "",
     val paymentMethod: PaymentMethodType = PaymentMethodType.BANK_TRANSFER,
     val agreementDate: String = "",
+    val agreementTime: String = "",
     val startDate: String = "",
     val dueDate: String = "",
     val parties: List<Party> = emptyList(),
@@ -49,6 +50,7 @@ object DraftAutoSaveStore {
             put("amountText", snapshot.amountText)
             put("paymentMethod", snapshot.paymentMethod.name)
             put("agreementDate", snapshot.agreementDate)
+            put("agreementTime", snapshot.agreementTime)
             put("startDate", snapshot.startDate)
             put("dueDate", snapshot.dueDate)
             put("savedAtMillis", snapshot.savedAtMillis)
@@ -170,6 +172,7 @@ object DraftAutoSaveStore {
                 amountText = obj.optString("amountText"),
                 paymentMethod = PaymentMethodType.fromRaw(obj.optString("paymentMethod")),
                 agreementDate = obj.optString("agreementDate"),
+                agreementTime = obj.optString("agreementTime"),
                 startDate = obj.optString("startDate"),
                 dueDate = obj.optString("dueDate"),
                 parties = parties,

@@ -86,21 +86,18 @@ object AuthManager {
         }
     }
 
-    private fun resolveWebClientId(context: Context): String {
+    private fun resolveWebClientId(context: Context): String? {
         val resId = context.resources.getIdentifier(
             "default_web_client_id",
             "string",
             context.packageName
         )
-        if (resId != 0) {
-            val fromRes = try {
-                context.getString(resId).takeIf { it.isNotBlank() }
-            } catch (_: Exception) {
-                null
-            }
-            if (fromRes != null) return fromRes
+        if (resId == 0) return null
+        return try {
+            context.getString(resId).trim().takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
         }
-        return "492893012879-3bitato81m78d9vshie5nlc9ghekm71u.apps.googleusercontent.com"
     }
 
     fun attemptAutoSignIn(
@@ -124,7 +121,10 @@ object AuthManager {
             return
         }
         try {
-            val clientId = resolveWebClientId(context)
+            val clientId = resolveWebClientId(context) ?: run {
+                onUnauthenticated()
+                return
+            }
 
             val googleIdOption = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(true)
@@ -181,7 +181,10 @@ object AuthManager {
             return
         }
 
-        val clientId = resolveWebClientId(context)
+        val clientId = resolveWebClientId(context) ?: run {
+            onAuthError(context.getString(R.string.error_config_missing))
+            return
+        }
 
         val activity = context as? Activity ?: run {
             onAuthError("تعذّر إتمام الطلب حالياً، حاول لاحقاً.")
@@ -224,8 +227,11 @@ object AuthManager {
     }
 
     suspend fun updateLocalPasswordIfSupported(newPassword: String): Result<Unit> {
-        val user = Firebase.auth.currentUser
-            ?: return Result.failure(IllegalStateException("يجب تسجيل الدخول أولاً."))
+        val user = try {
+            Firebase.auth.currentUser
+        } catch (_: Throwable) {
+            null
+        } ?: return Result.failure(IllegalStateException("يجب تسجيل الدخول أولاً."))
         if (!hasPasswordProvider(user)) {
             return Result.failure(
                 IllegalStateException("حسابك مسجّل وموثّق عبر Google ولا يستخدم كلمة مرور محلية.")

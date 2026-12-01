@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,9 +49,9 @@ fun VaultScreen(
     vaultItems: List<Map<String, Any>>,
     onOpenAgreement: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var selectedCategory by remember { mutableStateOf("ALL") }
     var searchQuery by remember { mutableStateOf("") }
-    var isOfflineSecureMode by remember { mutableStateOf(false) }
 
     val categories = listOf(
         "ALL" to "الكل",
@@ -201,10 +202,22 @@ fun VaultScreen(
                                 horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                IconButton(onClick = { /* Download or view cached */ }) {
-                                    Icon(Icons.Filled.Download, contentDescription = "تنزيل مشفر", tint = GoldMetallic)
-                                }
-                                IconButton(onClick = { /* Share secure link */ }) {
+                                IconButton(
+                                    onClick = {
+                                        val shareText = buildString {
+                                            appendLine("وثيقة موثقة — خزنة ميثاق")
+                                            appendLine("العنوان: $title ($cat)")
+                                            if (!publicId.isNullOrBlank()) {
+                                                append("رابط التحقق: https://meethaq.app/verify/$publicId")
+                                            }
+                                        }
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, shareText)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "مشاركة الوثيقة"))
+                                    }
+                                ) {
                                     Icon(Icons.Filled.Share, contentDescription = "مشاركة", tint = GoldMetallic)
                                 }
                                 if (!agreementId.isNullOrBlank()) {

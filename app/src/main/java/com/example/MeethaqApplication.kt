@@ -3,7 +3,6 @@ package com.example
 import android.app.Application
 import android.util.Log
 import com.google.firebase.FirebaseApp
-import com.google.firebase.FirebaseOptions
 
 class MeethaqApplication : Application() {
     override fun onCreate() {
@@ -18,18 +17,11 @@ class MeethaqApplication : Application() {
 
         try {
             if (FirebaseApp.getApps(this).isEmpty()) {
-                val options = FirebaseOptions.Builder()
-                    .setApplicationId("1:492893012879:android:6971178760e546aa9981fa")
-                    .setApiKey("AIzaSyBCYhGua7HRznZb9mUIDjx0-vgR9cn7H-0")
-                    .setProjectId("gen-lang-client-0199534867")
-                    .setGcmSenderId("492893012879")
-                    .setStorageBucket("gen-lang-client-0199534867.firebasestorage.app")
-                    .build()
-                FirebaseApp.initializeApp(this, options)
-                Log.i("MeethaqApplication", "FirebaseApp initialized via fallback options.")
+                FirebaseApp.initializeApp(this)
+                Log.i("MeethaqApplication", "FirebaseApp initialized from configuration resources.")
             }
         } catch (e: Throwable) {
-            Log.e("MeethaqApplication", "Error during Firebase fallback initialization", e)
+            Log.e("MeethaqApplication", "Error during Firebase initialization", e)
         }
     }
 }

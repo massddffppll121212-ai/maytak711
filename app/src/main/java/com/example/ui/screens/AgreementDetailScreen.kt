@@ -58,6 +58,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SecondaryTabRow
+import com.example.util.ArabicTafqeet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -382,6 +383,19 @@ fun AgreementDetailScreen(
                                                 Text(
                                                     text = formatCurrencyAmount(agreement.amount, agreement.currencyEnum),
                                                     style = MaterialTheme.typography.titleSmall,
+                                                    color = GoldMetallic,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            val tafqeetStr = remember(agreement.amount, agreement.currencyEnum) {
+                                                if (agreement.amount > 0.0) {
+                                                    ArabicTafqeet.tafqeet(agreement.amount, agreement.currencyEnum.arabicLabel)
+                                                } else ""
+                                            }
+                                            if (tafqeetStr.isNotBlank()) {
+                                                Text(
+                                                    text = tafqeetStr,
+                                                    style = MaterialTheme.typography.bodySmall,
                                                     color = GoldMetallic,
                                                     fontWeight = FontWeight.Bold
                                                 )
@@ -1526,52 +1540,104 @@ private fun PartyDetailRow(
     biometricVerified: Boolean = false,
     credentialId: String? = null
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Icon(
-                imageVector = Icons.Filled.Person,
-                contentDescription = null,
-                tint = if (approved) EmeraldVerified else GoldMetallic,
-                modifier = Modifier.size(20.dp)
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                if (subtitle.isNotBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = if (approved) EmeraldVerified else GoldMetallic,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (verifiedPhone || biometricVerified || !credentialId.isNullOrBlank()) {
+                        val badges = buildList {
+                            if (verifiedPhone) add("OTP ✓")
+                            if (biometricVerified) add("بصمة مشفرة ✓")
+                            else if (!credentialId.isNullOrBlank()) add("بصمة/Passkey ✓")
+                        }.joinToString(" • ")
+                        Text(
+                            text = badges,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldVerified,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
-                if (verifiedPhone || biometricVerified || !credentialId.isNullOrBlank()) {
-                    val badges = buildList {
-                        if (verifiedPhone) add("OTP ✓")
-                        if (biometricVerified) add("بصمة ✓")
-                        else if (!credentialId.isNullOrBlank()) add("Passkey ✓")
-                    }.joinToString(" • ")
-                    Text(
-                        text = badges,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = EmeraldVerified,
-                        fontWeight = FontWeight.SemiBold
-                    )
+            }
+            Text(
+                text = if (approved) "موقّع ومُعتمد ✓" else "بانتظار التوقيع",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (approved) EmeraldVerified else GoldMetallic,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (!credentialId.isNullOrBlank()) {
+            val link = "https://meethaq.app/verify/bio_$credentialId"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(link))
+                        android.widget.Toast.makeText(context, "تم نسخ رابط البصمة للحافظة ✓", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, GoldMetallic.copy(alpha = 0.7f))
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = GoldMetallic, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("نسخ رابط البصمة", style = MaterialTheme.typography.labelSmall, color = GoldMetallic)
+                }
+
+                Button(
+                    onClick = {
+                        val text = "📜 منصة ميثاق: تم توثيق بصمة $title برمز: $credentialId\nرابط التحقق: $link"
+                        try {
+                            val sendIntent = Intent(Intent.ACTION_VIEW).apply {
+                                data = Uri.parse("https://api.whatsapp.com/send?text=" + java.net.URLEncoder.encode(text, "UTF-8"))
+                            }
+                            context.startActivity(sendIntent)
+                        } catch (_: Exception) {
+                            val fallback = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            context.startActivity(Intent.createChooser(fallback, "مشاركة البصمة عبر"))
+                        }
+                    },
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF25D366), contentColor = androidx.compose.ui.graphics.Color.White),
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("مشاركة واتساب", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 }
             }
         }
-        Text(
-            text = if (approved) "موقّع ومُعتمد" else "بانتظار التوقيع",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (approved) EmeraldVerified else GoldMetallic,
-            fontWeight = FontWeight.Bold
-        )
     }
 }
 

@@ -382,14 +382,16 @@ fun AgreementCard(
     currentUserEmail: String,
     currentUserId: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    currentUserPhone: String = ""
 ) {
     val isOwner = agreement.ownerId == currentUserId
+    val cleanUserPhone = currentUserPhone.trim()
     val pendingForMe = agreement.statusEnum == AgreementStatus.PENDING &&
         !isOwner &&
         ((currentUserEmail.isNotBlank() && agreement.participantEmails.any { it.equals(currentUserEmail, ignoreCase = true) }) ||
             (currentUserId in agreement.participantUids) ||
-            agreement.participantPhones.isNotEmpty())
+            (cleanUserPhone.isNotBlank() && agreement.participantPhones.any { it.trim() == cleanUserPhone }))
     val needsMyEdit = agreement.statusEnum == AgreementStatus.NEEDS_EDIT && isOwner
     val highlighted = pendingForMe || needsMyEdit
     val hashValid = AgreementHasher.verifyAgreementIntegrity(agreement)

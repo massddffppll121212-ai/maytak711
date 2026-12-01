@@ -357,12 +357,6 @@ internal class AgreementSecurityWorkflows(
 
             if (outcome.verified) {
                 limiter.resetOnSuccess()
-                db.collection("users").document(actor.uid).update(
-                    mapOf(
-                        "phoneVerified" to true,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
             } else {
                 limiter.recordFailure()
             }
@@ -1227,6 +1221,7 @@ internal class AgreementSecurityWorkflows(
                         agreementRef,
                         mapOf(
                             "paidTotal" to newPaidTotal,
+                            "lastConfirmedPaymentId" to payment.id,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
