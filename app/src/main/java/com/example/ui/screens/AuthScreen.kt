@@ -82,6 +82,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.AuthManager
 import com.example.data.AuthRateLimiter
+import com.example.data.RateLimitCheckResult
 import com.example.model.ThemePreference
 import com.example.ui.components.MeethaqShieldLogo
 import com.example.ui.components.PhoneCountryPickerField
@@ -108,7 +109,14 @@ fun AuthScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        try {
+            CredentialManager.create(context)
+        } catch (e: Throwable) {
+            android.util.Log.w("AuthScreen", "CredentialManager.create failed", e)
+            null
+        }
+    }
     val rateLimiter = remember(context) { AuthRateLimiter(context) }
 
     var showInviteDialog by remember { mutableStateOf(false) }
@@ -128,8 +136,13 @@ fun AuthScreen(
     var pickedPhotoUri by remember { mutableStateOf<Uri?>(null) }
 
     var rateLimitStatus by remember {
-        rateLimiter.clearLegacyFailedAttemptsOnce()
-        mutableStateOf(rateLimiter.checkAllowed())
+        val initial = try {
+            rateLimiter.clearLegacyFailedAttemptsOnce()
+            rateLimiter.checkAllowed()
+        } catch (_: Throwable) {
+            RateLimitCheckResult(allowed = true, remainingAttempts = 5, waitSeconds = 0L)
+        }
+        mutableStateOf(initial)
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -147,15 +160,19 @@ fun AuthScreen(
     }
 
     LaunchedEffect(Unit) {
-        rateLimiter.clearLegacyFailedAttemptsOnce()
-        rateLimitStatus = rateLimiter.checkAllowed()
-        AuthManager.attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            scope = scope,
-            onAuthSuccess = { onAuthSuccess() },
-            onUnauthenticated = { }
-        )
+        try {
+            rateLimiter.clearLegacyFailedAttemptsOnce()
+            rateLimitStatus = rateLimiter.checkAllowed()
+            AuthManager.attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                scope = scope,
+                onAuthSuccess = { onAuthSuccess() },
+                onUnauthenticated = { }
+            )
+        } catch (e: Throwable) {
+            android.util.Log.w("AuthScreen", "attemptAutoSignIn warning", e)
+        }
     }
 
     fun refreshRateLimit() {

@@ -108,10 +108,26 @@ fun InvitePublicScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        try {
+            CredentialManager.create(context)
+        } catch (e: Throwable) {
+            android.util.Log.w("InvitePublicScreen", "CredentialManager.create warning", e)
+            null
+        }
+    }
     val repository = remember(context) {
-        val dbId = context.applicationContext.getString(R.string.firestore_database_id)
-        AgreementRepository(FirebaseFirestore.getInstance(dbId))
+        val dbId = try {
+            context.applicationContext.getString(R.string.firestore_database_id)
+        } catch (_: Throwable) {
+            "ai-studio-android-meethaq-004c6469-042b-420a-85ea-1dfcb68163c7"
+        }
+        val db = try {
+            FirebaseFirestore.getInstance(dbId)
+        } catch (_: Throwable) {
+            FirebaseFirestore.getInstance()
+        }
+        AgreementRepository(db)
     }
 
     var lookupState by remember(token) { mutableStateOf<PublicInvitationLookup?>(null) }

@@ -31,9 +31,12 @@ import com.example.ui.screens.extractInviteToken
 import com.example.ui.theme.MeethaqTheme
 import com.example.ui.viewmodel.MeethaqViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import java.util.Locale
 
 class MainActivity : FragmentActivity() {
@@ -42,9 +45,18 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        extractInviteToken(intent?.dataString)?.let { token ->
-            pendingInviteTokenFlow.value = token
+        ensureFirebase()
+        try {
+            enableEdgeToEdge()
+        } catch (e: Throwable) {
+            android.util.Log.w("MainActivity", "enableEdgeToEdge warning", e)
+        }
+        try {
+            extractInviteToken(intent?.dataString)?.let { token ->
+                pendingInviteTokenFlow.value = token
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("MainActivity", "extractInviteToken warning", e)
         }
         setContent {
             AppNavigation(
@@ -54,11 +66,33 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun ensureFirebase() {
+        try {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                val options = FirebaseOptions.Builder()
+                    .setApplicationId("1:492893012879:android:6971178760e546aa9981fa")
+                    .setApiKey("AIzaSyBCYhGua7HRznZb9mUIDjx0-vgR9cn7H-0")
+                    .setProjectId("gen-lang-client-0199534867")
+                    .setGcmSenderId("492893012879")
+                    .setStorageBucket("gen-lang-client-0199534867.firebasestorage.app")
+                    .build()
+                FirebaseApp.initializeApp(this, options)
+                android.util.Log.i("MainActivity", "FirebaseApp initialized via fallback options.")
+            }
+        } catch (e: Throwable) {
+            android.util.Log.e("MainActivity", "Failed to initialize FirebaseApp", e)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractInviteToken(intent.dataString)?.let { token ->
-            pendingInviteTokenFlow.value = token
+        try {
+            extractInviteToken(intent.dataString)?.let { token ->
+                pendingInviteTokenFlow.value = token
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("MainActivity", "onNewIntent extractInviteToken warning", e)
         }
     }
 }
@@ -68,8 +102,24 @@ fun AppNavigation(
     pendingInviteTokenFlow: MutableStateFlow<String?>,
     pendingAgreementToOpenFlow: MutableStateFlow<String?>
 ) {
-    val auth = Firebase.auth
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val auth = remember {
+        try {
+            Firebase.auth
+        } catch (e: Throwable) {
+            android.util.Log.e("AppNavigation", "Firebase.auth access error", e)
+            null
+        }
+    }
+    val initialUser = remember(auth) {
+        try {
+            auth?.currentUser
+        } catch (e: Throwable) {
+            android.util.Log.w("AppNavigation", "Firebase currentUser initial access warning", e)
+            null
+        }
+    }
+    val currentUser by (auth?.authStateFlow() ?: flowOf(null))
+        .collectAsStateWithLifecycle(initialValue = initialUser)
     var unauthThemePreference by remember { mutableStateOf(ThemePreference.SYSTEM) }
 
     val pendingInviteToken by pendingInviteTokenFlow.collectAsStateWithLifecycle()
@@ -123,7 +173,14 @@ fun AppNavigation(
         key(uid) {
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
-            val credentialManager = remember(context) { CredentialManager.create(context) }
+            val credentialManager = remember(context) {
+                try {
+                    CredentialManager.create(context)
+                } catch (e: Throwable) {
+                    android.util.Log.w("MainActivity", "CredentialManager.create failed", e)
+                    null
+                }
+            }
 
             val viewModel: MeethaqViewModel = viewModel(
                 key = uid,
@@ -132,8 +189,17 @@ fun AppNavigation(
                         val app = checkNotNull(this[APPLICATION_KEY]) {
                             "APPLICATION_KEY missing from CreationExtras"
                         }
-                        val databaseId = app.getString(R.string.firestore_database_id)
-                        val db = FirebaseFirestore.getInstance(databaseId)
+                        val databaseId = try {
+                            app.getString(R.string.firestore_database_id)
+                        } catch (_: Exception) {
+                            "ai-studio-android-meethaq-004c6469-042b-420a-85ea-1dfcb68163c7"
+                        }
+                        val db = try {
+                            FirebaseFirestore.getInstance(databaseId)
+                        } catch (e: Exception) {
+                            android.util.Log.w("MainActivity", "Using default Firestore instance", e)
+                            FirebaseFirestore.getInstance()
+                        }
                         MeethaqViewModel(
                             repository = AgreementRepository(db),
                             appContext = app.applicationContext,

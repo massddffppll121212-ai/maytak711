@@ -27,17 +27,31 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare Gradle Wrapper and Debug Keystore
+      - name: Prepare Gradle Wrapper, Keystore, and Google Services
         run: |
           if [ ! -f ./gradlew ]; then
             gradle wrapper --gradle-version 9.3.1
           fi
           chmod +x ./gradlew
+
+          # 1. Restore debug.keystore if missing
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
             else
-              keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+              echo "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" | base64 -d > debug.keystore
+            fi
+          fi
+
+          # 2. Restore app/google-services.json if missing
+          mkdir -p app
+          if [ ! -f app/google-services.json ]; then
+            if [ -f app/google-services.json.base64 ]; then
+              base64 -d app/google-services.json.base64 > app/google-services.json
+            elif [ -f google-services.json.base64 ]; then
+              base64 -d google-services.json.base64 > app/google-services.json
+            else
+              echo "ewogICJwcm9qZWN0X2luZm8iOiB7CiAgICAicHJvamVjdF9udW1iZXIiOiAiNDkyODkzMDEyODc5IiwKICAgICJwcm9qZWN0X2lkIjogImdlbi1sYW5nLWNsaWVudC0wMTk5NTM0ODY3IiwKICAgICJzdG9yYWdlX2J1Y2tldCI6ICJnZW4tbGFuZy1jbGllbnQtMDE5OTUzNDg2Ny5maXJlYmFzZXN0b3JhZ2UuYXBwIgogIH0sCiAgImNsaWVudCI6IFsKICAgIHsKICAgICAgImNsaWVudF9pbmZvIjogewogICAgICAgICJtb2JpbGVzZGtfYXBwX2lkIjogIjE6NDkyODkzMDEyODc5OmFuZHJvaWQ6Njk3MTE3ODc2MGU1NDZhYTk5ODFmYSIsCiAgICAgICAgImFuZHJvaWRfY2xpZW50X2luZm8iOiB7CiAgICAgICAgICAicGFja2FnZV9uYW1lIjogImNvbS5haXN0dWRpby5tZWV0aGFxLnprdnJtcCIKICAgICAgICB9CiAgICAgIH0sCiAgICAgICJvYXV0aF9jbGllbnQiOiBbCiAgICAgICAgewogICAgICAgICAgImNsaWVudF9pZCI6ICI0OTI4OTMwMTI4NzktNTRucGliYnBhZWg3cGYyOG5nMmxqMjNiczZqZm1hYmMuYXBwcy5nb29nbGV1c2VyY29udGVudC5jb20iLAogICAgICAgICAgImNsaWVudF90eXBlIjogMSwKICAgICAgICAgICJhbmRyb2lkX2luZm8iOiB7CiAgICAgICAgICAgICJwYWNrYWdlX25hbWUiOiAiY29tLmFpc3R1ZGlvLm1lZXRoYXEuemt2cm1wIiwKICAgICAgICAgICAgImNlcnRpZmljYXRlX2hhc2giOiAiNDM4YzM2YWQ1NjdlZDgyMDNjYWJlYTZjMmEwNzMxNjkzZWI0Y2IzZCIKICAgICAgICAgIH0KICAgICAgICB9LAogICAgICAgIHsKICAgICAgICAgICJjbGllbnRfaWQiOiAiNDkyODkzMDEyODc5LTNiaXRhdG84MW03OGQ5dnNoaWU1bmxjOWdoZWttNzF1LmFwcHMuZ29vZ2xldXNlcmNvbnRlbnQuY29tIiwKICAgICAgICAgICJjbGllbnRfdHlwZSI6IDMKICAgICAgICB9CiAgICAgIF0sCiAgICAgICJhcGlfa2V5IjogWwogICAgICAgIHsKICAgICAgICAgICJjdXJyZW50X2tleSI6ICJBSXphU3lCQ1loR3VhN0hSem5aYjltVUlEangwLXZnUjljbjdILTAiCiAgICAgICAgfQogICAgICBdLAogICAgICAic2VydmljZXMiOiB7CiAgICAgICAgImFwcGludml0ZV9zZXJ2aWNlIjogewogICAgICAgICAgIm90aGVyX3BsYXRmb3JtX29hdXRoX2NsaWVudCI6IFsKICAgICAgICAgICAgewogICAgICAgICAgICAgICJjbGllbnRfaWQiOiAiNDkyODkzMDEyODc5LTNiaXRhdG84MW03OGQ5dnNoaWU1bmxjOWdoZWttNzF1LmFwcHMuZ29vZ2xldXNlcmNvbnRlbnQuY29tIiwKICAgICAgICAgICAgICAiY2xpZW50X3R5cGUiOiAzCiAgICAgICAgICAgIH0KICAgICAgICAgIF0KICAgICAgICB9CiAgICAgIH0KICAgIH0KICBdLAogICJjb25maWd1cmF0aW9uX3ZlcnNpb24iOiAiMSIKfQ==" | base64 -d > app/google-services.json
             fi
           fi
 
