@@ -441,12 +441,14 @@ fun InvitePublicScreen(
 
                     if (infoMsg != null) {
                         Surface(
-                            color = EmeraldVerified.copy(alpha = 0.12f),
+                            color = EmeraldVerified.copy(alpha = 0.16f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.45f))
+                            border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.55f))
                         ) {
                             Text(
                                 text = infoMsg!!,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.fillMaxWidth().padding(12.dp)
                             )
@@ -558,6 +560,47 @@ fun InvitePublicScreen(
                                         Text("تأكيد الهوية عبر Google وفتح الميثاق", fontWeight = FontWeight.Bold)
                                     }
                                 }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val e164 = PhoneNumberHelper.buildE164(selectedCountry, localPhoneInput)
+                                        if (PhoneNumberHelper.isValidE164(e164)) {
+                                            AuthRateLimiter.savePendingSignupInfo(context, "", e164)
+                                        }
+                                        isBusy = true
+                                        errorMsg = null
+                                        infoMsg = null
+                                        AuthManager.signInWithGoogleViaBrowser(
+                                            context = context,
+                                            onAuthSuccess = {
+                                                scope.launch {
+                                                    val claim = repository.claimInvitation(token)
+                                                    isBusy = false
+                                                    claim.fold(
+                                                        onSuccess = { agId -> onVerifiedAndReady(agId) },
+                                                        onFailure = { err -> errorMsg = err.localizedMessage }
+                                                    )
+                                                }
+                                            },
+                                            onAuthError = { msg ->
+                                                isBusy = false
+                                                errorMsg = msg
+                                            },
+                                            onAuthCancelled = {
+                                                isBusy = false
+                                                infoMsg = "تم إلغاء نافذة تسجيل الدخول عبر المتصفح."
+                                            }
+                                        )
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("invite_google_browser_fallback_button"),
+                                    border = BorderStroke(1.dp, GoldMetallic.copy(alpha = 0.7f))
+                                ) {
+                                    Text("تأكيد عبر متصفح Google (الطريقة البديلة)", color = GoldMetallic, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -580,7 +623,8 @@ private fun InviteErrorStatusCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
-        color = accent.copy(alpha = 0.08f),
+        color = accent.copy(alpha = 0.12f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
     ) {
         Column(
@@ -599,7 +643,7 @@ private fun InviteErrorStatusCard(
                     color = accent
                 )
             }
-            Text(text = message, style = MaterialTheme.typography.bodyMedium)
+            Text(text = message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             OutlinedButton(
                 onClick = onBack,
                 modifier = Modifier.fillMaxWidth().height(48.dp)

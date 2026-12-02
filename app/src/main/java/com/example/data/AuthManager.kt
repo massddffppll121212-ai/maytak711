@@ -2,6 +2,9 @@ package com.example.data
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -22,6 +25,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,10 +36,13 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+import java.util.Locale
 
 object AuthManager {
 
     private const val TAG = "Auth"
+    private const val REGISTERED_DEBUG_SHA1 = "438c36ad567ed8203cabea6c2a0731693eb4cb3d"
 
     fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -61,9 +68,9 @@ object AuthManager {
     fun toGenericAuthError(error: Throwable?): String {
         return when (error) {
             is NoCredentialException ->
-                "لا يوجد حساب Google مسجّل على هذا الجهاز حالياً. أضف حساب Google من إعدادات الجهاز ثم أعد المحاولة."
+                "لا يوجد حساب Google مسجّل على هذا الجهاز حالياً. أضف حساب Google أو استخدم الدخول عبر متصفح Google أدناه."
             is GetCredentialException ->
-                "تعذّر فتح نافذة اختيار حساب Google. تأكد من تفعيل خدمات Google وحاول مجدداً."
+                "تعذّر إتمام الدخول عبر نافذة Google السريعة. يمكنك المحاولة مجدداً أو استخدام الدخول عبر متصفح Google أدناه."
             is FirebaseTooManyRequestsException ->
                 "تم تجاوز عدد المحاولات المسموح به مؤقتاً. يرجى المحاولة لاحقاً."
             is FirebaseAuthException -> {
@@ -73,10 +80,12 @@ object AuthManager {
                         "تم تجاوز الحد المسموح للمحاولات. يرجى المحاولة لاحقاً."
                     code.contains("CREDENTIAL_ALREADY_IN_USE", ignoreCase = true) ->
                         "هذا الحساب مرتبط بمستخدم آخر بالفعل."
+                    code.contains("WEB_CONTEXT_CANCELED", ignoreCase = true) ->
+                        "تم إلغاء نافذة تسجيل الدخول عبر المتصفح. يمكنك المحاولة مجدداً."
                     code.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
                         code.contains("APP_NOT_AUTHORIZED", ignoreCase = true) ||
                         code.contains("MISSING_CLIENT_IDENTIFIER", ignoreCase = true) ->
-                        "طريقة المصادقة المحددة غير مفعّلة حالياً، يرجى استخدام الدخول السريع عبر Google."
+                        "طريقة المصادقة المحددة غير مفعّلة حالياً، يرجى المحاولة مجدداً."
                     code.contains("NETWORK", ignoreCase = true) ->
                         "تعذّر الاتصال بالخادم، تحقق من اتصالك بالإنترنت."
                     else -> "تعذّر إتمام تسجيل الدخول. يرجى التحقق من اتصالك والمحاولة عبر Google."
@@ -86,17 +95,114 @@ object AuthManager {
         }
     }
 
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
+
     private fun resolveWebClientId(context: Context): String? {
-        val resId = context.resources.getIdentifier(
-            "default_web_client_id",
-            "string",
-            context.packageName
-        )
-        if (resId == 0) return null
         return try {
-            context.getString(resId).trim().takeIf { it.isNotEmpty() }
+            context.getString(R.string.default_web_client_id).trim().takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isRegisteredDebugSha1(context: Context): Boolean? {
+        return try {
+            val pm = context.packageManager ?: return null
+            val pkgName = context.packageName
+            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = info.signingInfo ?: return null
+                if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+            } else {
+                pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES).signatures
+            } ?: return null
+
+            val digest = MessageDigest.getInstance("SHA-1")
+            val sha1List = signatures.map { sig ->
+                digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+                    .lowercase(Locale.US)
+            }
+            if (sha1List.isEmpty()) null else sha1List.any { it == REGISTERED_DEBUG_SHA1 }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun isPlayServicesMisconfiguredCancel(error: GetCredentialCancellationException): Boolean {
+        val msg = listOfNotNull(error.errorMessage?.toString(), error.message)
+            .joinToString(" ")
+            .lowercase(Locale.US)
+        return msg.contains("28444") ||
+            msg.contains("developer") ||
+            msg.contains("sync") ||
+            msg.contains("blocked") ||
+            msg.contains("caller") ||
+            msg.contains("reauth") ||
+            msg.contains("16:")
+    }
+
+    fun consumePendingGoogleBrowserSignIn(
+        context: Context,
+        onAuthSuccess: () -> Unit,
+        onAuthError: (String) -> Unit
+    ) {
+        try {
+            val pendingTask = Firebase.auth.pendingAuthResult ?: return
+            pendingTask
+                .addOnSuccessListener {
+                    AuthRateLimiter(context).resetOnSuccess()
+                    onAuthSuccess()
+                }
+                .addOnFailureListener { e ->
+                    Log.w(TAG, "Pending Google browser auth failed: ${e.message}", e)
+                    onAuthError(toGenericAuthError(e))
+                }
+        } catch (e: Throwable) {
+            Log.w(TAG, "consumePendingGoogleBrowserSignIn warning: ${e.message}")
+        }
+    }
+
+    fun signInWithGoogleViaBrowser(
+        context: Context,
+        onAuthSuccess: () -> Unit,
+        onAuthError: (String) -> Unit,
+        onAuthCancelled: () -> Unit = {}
+    ) {
+        val activity = context.findActivity() ?: run {
+            onAuthError("تعذّر إتمام الطلب حالياً، حاول لاحقاً.")
+            return
+        }
+        try {
+            val provider = OAuthProvider.newBuilder("google.com")
+                .addCustomParameter("prompt", "select_account")
+                .build()
+
+            Firebase.auth.startActivityForSignInWithProvider(activity, provider)
+                .addOnSuccessListener {
+                    AuthRateLimiter(context).resetOnSuccess()
+                    onAuthSuccess()
+                }
+                .addOnFailureListener { e ->
+                    Log.w(TAG, "Google browser OAuth failed: ${e.message}", e)
+                    if (e is FirebaseAuthException && e.errorCode.contains("WEB_CONTEXT_CANCELED", ignoreCase = true)) {
+                        onAuthCancelled()
+                    } else {
+                        AuthRateLimiter(context).recordFailure()
+                        onAuthError(toGenericAuthError(e))
+                    }
+                }
+        } catch (e: Exception) {
+            Log.e(TAG, "startActivityForSignInWithProvider failed", e)
+            onAuthError(toGenericAuthError(e))
         }
     }
 
@@ -120,6 +226,10 @@ object AuthManager {
             onAuthSuccess()
             return
         }
+        if (isRegisteredDebugSha1(context) == false) {
+            onUnauthenticated()
+            return
+        }
         try {
             val clientId = resolveWebClientId(context) ?: run {
                 onUnauthenticated()
@@ -138,7 +248,7 @@ object AuthManager {
 
             scope.launch {
                 try {
-                    val activityContext = context as? Activity ?: run {
+                    val activityContext = context.findActivity() ?: run {
                         onUnauthenticated()
                         return@launch
                     }
@@ -167,12 +277,9 @@ object AuthManager {
         scope: CoroutineScope,
         onAuthSuccess: () -> Unit,
         onAuthError: (String) -> Unit,
-        onAuthCancelled: () -> Unit
+        onAuthCancelled: () -> Unit,
+        onFallbackAvailable: () -> Unit = {}
     ) {
-        if (credentialManager == null) {
-            onAuthError("خدمات Google Play غير متوفرة أو يلزم تحديثها على هذا الجهاز.")
-            return
-        }
         val rateLimiter = AuthRateLimiter(context)
         val status = rateLimiter.checkAllowed()
         if (!status.allowed) {
@@ -181,13 +288,27 @@ object AuthManager {
             return
         }
 
-        val clientId = resolveWebClientId(context) ?: run {
-            onAuthError(context.getString(R.string.error_config_missing))
+        val activity = context.findActivity() ?: run {
+            onAuthError("تعذّر إتمام الطلب حالياً، حاول لاحقاً.")
             return
         }
 
-        val activity = context as? Activity ?: run {
-            onAuthError("تعذّر إتمام الطلب حالياً، حاول لاحقاً.")
+        // If Play Services Credential Manager is unavailable OR the APK's SHA-1 does not match the
+        // Firebase OAuth SHA-1 (e.g. fresh CI debug key), Credential Manager immediately aborts with
+        // GetCredentialCancellationException. Route directly to Firebase Google OAuth via browser.
+        if (credentialManager == null || isRegisteredDebugSha1(activity) == false) {
+            Log.w(TAG, "CredentialManager skipped (null=${credentialManager == null}, sha1Mismatch=true); using Google web OAuth.")
+            signInWithGoogleViaBrowser(
+                context = activity,
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError,
+                onAuthCancelled = onAuthCancelled
+            )
+            return
+        }
+
+        val clientId = resolveWebClientId(activity) ?: run {
+            onAuthError(activity.getString(R.string.error_config_missing))
             return
         }
 
@@ -206,17 +327,30 @@ object AuthManager {
                     onAuthSuccess()
                 } else {
                     rateLimiter.recordFailure()
-                    onAuthError("تعذّر التحقق من بيانات الاعتماد، حاول لاحقاً.")
+                    onFallbackAvailable()
+                    onAuthError("تعذّر التحقق من بيانات الاعتماد، حاول عبر متصفح Google أدناه.")
                 }
             } catch (e: GetCredentialCancellationException) {
                 Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-                onAuthCancelled()
+                if (isPlayServicesMisconfiguredCancel(e)) {
+                    signInWithGoogleViaBrowser(
+                        context = activity,
+                        onAuthSuccess = onAuthSuccess,
+                        onAuthError = onAuthError,
+                        onAuthCancelled = onAuthCancelled
+                    )
+                } else {
+                    onFallbackAvailable()
+                    onAuthCancelled()
+                }
             } catch (e: GetCredentialException) {
                 Log.w(TAG, "Credential Manager error: ${e.message}", e)
+                onFallbackAvailable()
                 onAuthError(toGenericAuthError(e))
             } catch (e: Exception) {
                 Log.e(TAG, "Google Sign-In failed", e)
                 rateLimiter.recordFailure()
+                onFallbackAvailable()
                 onAuthError(toGenericAuthError(e))
             }
         }

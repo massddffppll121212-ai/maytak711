@@ -127,6 +127,7 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
+    var showBrowserGoogleFallback by remember { mutableStateOf(false) }
 
     // Login / Sign-up inputs
     var fullNameInput by remember { mutableStateOf("") }
@@ -163,6 +164,17 @@ fun AuthScreen(
         try {
             rateLimiter.clearLegacyFailedAttemptsOnce()
             rateLimitStatus = rateLimiter.checkAllowed()
+            AuthManager.consumePendingGoogleBrowserSignIn(
+                context = context,
+                onAuthSuccess = {
+                    rateLimitStatus = rateLimiter.checkAllowed()
+                    onAuthSuccess()
+                },
+                onAuthError = { msg ->
+                    rateLimitStatus = rateLimiter.checkAllowed()
+                    errorMessage = msg
+                }
+            )
             AuthManager.attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
@@ -177,6 +189,29 @@ fun AuthScreen(
 
     fun refreshRateLimit() {
         rateLimitStatus = rateLimiter.checkAllowed()
+    }
+
+    fun triggerBrowserGoogleSignIn() {
+        errorMessage = null
+        infoMessage = null
+        isLoading = true
+        AuthManager.signInWithGoogleViaBrowser(
+            context = context,
+            onAuthSuccess = {
+                isLoading = false
+                refreshRateLimit()
+                onAuthSuccess()
+            },
+            onAuthError = { msg ->
+                isLoading = false
+                refreshRateLimit()
+                errorMessage = msg
+            },
+            onAuthCancelled = {
+                isLoading = false
+                infoMessage = "تم إلغاء نافذة تسجيل الدخول عبر المتصفح. يمكنك المحاولة مجدداً."
+            }
+        )
     }
 
     fun triggerGoogleSignIn() {
@@ -195,11 +230,16 @@ fun AuthScreen(
             onAuthError = { msg ->
                 isLoading = false
                 refreshRateLimit()
+                showBrowserGoogleFallback = true
                 errorMessage = msg
             },
             onAuthCancelled = {
                 isLoading = false
-                infoMessage = "تم إلغاء نافذة اختيار حساب Google. يمكنك المحاولة مجدداً."
+                showBrowserGoogleFallback = true
+                infoMessage = "تم إلغاء نافذة اختيار حساب Google السريعة. يمكنك المحاولة مجدداً أو استخدام الدخول عبر متصفح Google أدناه."
+            },
+            onFallbackAvailable = {
+                showBrowserGoogleFallback = true
             }
         )
     }
@@ -375,7 +415,8 @@ fun AuthScreen(
                     val mins = ((rateLimitStatus.waitSeconds + 59L) / 60L).coerceAtLeast(1L)
                     Surface(
                         shape = MaterialTheme.shapes.medium,
-                        color = EditOrange.copy(alpha = 0.14f),
+                        color = EditOrange.copy(alpha = 0.16f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(1.dp, EditOrange)
                     ) {
                         Row(
@@ -386,7 +427,8 @@ fun AuthScreen(
                             Icon(Icons.Filled.Security, contentDescription = null, tint = EditOrange)
                             Text(
                                 text = "حماية الحساب: تم بلوغ الحد الأقصى (5 محاولات خلال 10 دقائق). يرجى الانتظار حوالي $mins دقيقة.",
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -412,13 +454,15 @@ fun AuthScreen(
 
                 if (infoMessage != null) {
                     Surface(
-                        color = EmeraldVerified.copy(alpha = 0.12f),
+                        color = EmeraldVerified.copy(alpha = 0.16f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.45f))
+                        border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.55f))
                     ) {
                         Text(
                             text = infoMessage!!,
                             style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(12.dp)
@@ -487,6 +531,52 @@ fun AuthScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+
+                                if (showBrowserGoogleFallback) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (hasValidOptionalPhone) {
+                                                AuthRateLimiter.savePendingSignupInfo(context, "", candidatePhone)
+                                            }
+                                            triggerBrowserGoogleSignIn()
+                                        },
+                                        enabled = !isLoading && rateLimitStatus.allowed,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("google_browser_fallback_button"),
+                                        border = BorderStroke(1.dp, GoldMetallic)
+                                    ) {
+                                        Text(
+                                            text = "تسجيل الدخول عبر متصفح Google (الطريقة البديلة)",
+                                            color = GoldMetallic,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+
+                                if (showBrowserGoogleFallback) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (hasValidOptionalPhone) {
+                                                AuthRateLimiter.savePendingSignupInfo(context, "", candidatePhone)
+                                            }
+                                            triggerBrowserGoogleSignIn()
+                                        },
+                                        enabled = !isLoading && rateLimitStatus.allowed,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("google_browser_fallback_button"),
+                                        border = BorderStroke(1.dp, GoldMetallic)
+                                    ) {
+                                        Text(
+                                            text = "تسجيل الدخول عبر متصفح Google (الطريقة البديلة)",
+                                            color = GoldMetallic,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
 
                                 HorizontalDivider()
 
@@ -677,6 +767,34 @@ fun AuthScreen(
                                         Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("إنشاء الحساب الآن عبر Google", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                if (showBrowserGoogleFallback) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cleanName = fullNameInput.trim()
+                                            val candidatePhone = PhoneNumberHelper.buildE164(selectedCountry, localPhoneInput)
+                                            val validPhone = if (PhoneNumberHelper.isCompleteForCountry(selectedCountry, localPhoneInput)) {
+                                                candidatePhone
+                                            } else {
+                                                ""
+                                            }
+                                            AuthRateLimiter.savePendingSignupInfo(context, cleanName, validPhone)
+                                            triggerBrowserGoogleSignIn()
+                                        },
+                                        enabled = !isLoading && acceptedTerms && rateLimitStatus.allowed,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("signup_google_browser_fallback_button"),
+                                        border = BorderStroke(1.dp, GoldMetallic)
+                                    ) {
+                                        Text(
+                                            text = "إنشاء الحساب عبر متصفح Google (بديل)",
+                                            color = GoldMetallic,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
                             }
