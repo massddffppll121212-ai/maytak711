@@ -36,7 +36,7 @@ jobs:
 
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
+              tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
             else
               keytool -genkeypair -v \
                 -keystore debug.keystore \
@@ -49,12 +49,13 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
 
           if [ ! -f app/google-services.json ]; then
             if [ -f app/google-services.json.base64 ]; then
-              base64 -d app/google-services.json.base64 > app/google-services.json
+              tr -d '[:space:]' < app/google-services.json.base64 | base64 -d > app/google-services.json
             elif [ -f google-services.json.base64 ]; then
-              base64 -d google-services.json.base64 > app/google-services.json
+              tr -d '[:space:]' < google-services.json.base64 | base64 -d > app/google-services.json
             fi
           fi
 
@@ -65,5 +66,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: meethaq-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
