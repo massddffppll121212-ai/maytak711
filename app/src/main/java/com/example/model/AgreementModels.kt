@@ -1,10 +1,30 @@
 package com.example.model
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
+import java.util.Date
+
+data class Timestamp(
+    val seconds: Long = 0L,
+    val nanoseconds: Int = 0
+) : Comparable<Timestamp> {
+    fun toDate(): Date = Date(toMillis())
+
+    fun toMillis(): Long = seconds * 1000L + (nanoseconds / 1_000_000L)
+
+    override fun compareTo(other: Timestamp): Int {
+        val secCmp = seconds.compareTo(other.seconds)
+        return if (secCmp != 0) secCmp else nanoseconds.compareTo(other.nanoseconds)
+    }
+
+    companion object {
+        fun now(): Timestamp = fromMillis(System.currentTimeMillis())
+
+        fun fromMillis(millis: Long): Timestamp {
+            val secs = millis / 1000L
+            val nanos = ((millis % 1000L) * 1_000_000L).toInt()
+            return Timestamp(secs, nanos)
+        }
+    }
+}
 
 enum class ThemePreference(val arabicLabel: String) {
     SYSTEM("تلقائي (النظام)"),
@@ -136,10 +156,8 @@ enum class InvitationPurpose(val arabicLabel: String) {
     }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class UserProfile(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val fullName: String = "",
     val email: String = "",
@@ -148,42 +166,36 @@ data class UserProfile(
     val phoneVerified: Boolean = false,
     val biometricCredentialId: String? = null,
     val preferredTheme: String = ThemePreference.SYSTEM.name,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
 ) {
     val themePreferenceEnum: ThemePreference
         get() = ThemePreference.fromRaw(preferredTheme)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class VaultDocument(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val title: String = "",
     val category: String = "",
     val referenceCode: String = "",
     val notes: String? = null,
     val sha256Hash: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
 )
 
-@Keep
-@IgnoreExtraProperties
 data class UserSession(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val device: String = "",
     val userAgent: String = "",
     val ipHash: String = "",
     val revoked: Boolean = false,
-    @ServerTimestamp val lastSeenAt: Timestamp? = null,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val lastSeenAt: Timestamp? = null,
+    val createdAt: Timestamp? = null
 )
 
-@Keep
-@IgnoreExtraProperties
 data class Party(
     val uid: String? = null,
     val name: String = "",
@@ -221,8 +233,6 @@ data class Party(
     ).filterValues { it != null } as Map<String, Any>
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Witness(
     val uid: String? = null,
     val name: String = "",
@@ -251,8 +261,6 @@ data class Witness(
     ).filterValues { it != null } as Map<String, Any>
 }
 
-@Keep
-@IgnoreExtraProperties
 data class AgreementVersion(
     val versionId: String = "v1",
     val hash: String = "",
@@ -267,8 +275,6 @@ data class AgreementVersion(
     )
 }
 
-@Keep
-@IgnoreExtraProperties
 data class AgreementAttachment(
     val fileName: String = "",
     val mimeType: String = "",
@@ -283,10 +289,8 @@ data class AgreementAttachment(
     )
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Agreement(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val ownerId: String = "",
     val ownerName: String = "",
     val ownerEmail: String = "",
@@ -320,9 +324,9 @@ data class Agreement(
     val lastAppliedAmendmentId: String? = null,
     val editRequestNote: String? = null,
     val archived: Boolean = false,
-    @ServerTimestamp val lockedAt: Timestamp? = null,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val lockedAt: Timestamp? = null,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
 ) {
     val typeEnum: AgreementType
         get() = AgreementType.fromRaw(type)
@@ -346,10 +350,8 @@ data class Agreement(
         get() = witnesses.all { it.approvedAtMillis != null }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class OtpChallengeRecord(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val agreementId: String = "",
     val targetUid: String = "",
     val targetIdentifier: String = "",
@@ -363,14 +365,12 @@ data class OtpChallengeRecord(
     val participantUids: List<String> = emptyList(),
     val participantEmails: List<String> = emptyList(),
     val participantPhones: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val verifiedAt: Timestamp? = null
+    val createdAt: Timestamp? = null,
+    val verifiedAt: Timestamp? = null
 )
 
-@Keep
-@IgnoreExtraProperties
 data class AgreementSignature(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val agreementId: String = "",
     val userId: String = "",
     val signerName: String = "",
@@ -386,11 +386,9 @@ data class AgreementSignature(
     val participantUids: List<String> = emptyList(),
     val participantEmails: List<String> = emptyList(),
     val participantPhones: List<String> = emptyList(),
-    @ServerTimestamp val signedAt: Timestamp? = null
+    val signedAt: Timestamp? = null
 )
 
-@Keep
-@IgnoreExtraProperties
 data class AmendmentDiffItem(
     val fieldLabel: String = "",
     val oldValue: String = "",
@@ -403,10 +401,8 @@ data class AmendmentDiffItem(
     )
 }
 
-@Keep
-@IgnoreExtraProperties
 data class AgreementAmendment(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val agreementId: String = "",
     val baseVersionId: String = "v1",
     val proposedByUid: String = "",
@@ -430,23 +426,21 @@ data class AgreementAmendment(
     val participantUids: List<String> = emptyList(),
     val participantEmails: List<String> = emptyList(),
     val participantPhones: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val resolvedAt: Timestamp? = null
+    val createdAt: Timestamp? = null,
+    val resolvedAt: Timestamp? = null
 ) {
     val statusEnum: AmendmentStatus
         get() = AmendmentStatus.fromRaw(status)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class AgreementPayment(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val agreementId: String = "",
     val recordedBy: String = "",
     val amount: Double = 0.0,
     val confirmedAmount: Double = 0.0,
     val paymentDateText: String = "",
-    @ServerTimestamp val paidAt: Timestamp? = null,
+    val paidAt: Timestamp? = null,
     val method: String = PaymentMethodType.BANK_TRANSFER.name,
     val receiptReference: String = "",
     val attachment: AgreementAttachment? = null,
@@ -459,7 +453,7 @@ data class AgreementPayment(
     val participantUids: List<String> = emptyList(),
     val participantEmails: List<String> = emptyList(),
     val participantPhones: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Timestamp? = null
 ) {
     val statusEnum: PaymentStatus
         get() = PaymentStatus.fromRaw(status)
@@ -471,8 +465,6 @@ data class AgreementPayment(
         get() = confirmationMode?.let { PaymentConfirmationMode.fromRaw(it) }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class DisputeReply(
     val authorUid: String = "",
     val authorName: String = "",
@@ -487,10 +479,8 @@ data class DisputeReply(
     )
 }
 
-@Keep
-@IgnoreExtraProperties
 data class AgreementDispute(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val agreementId: String = "",
     val type: String = "",
     val details: String = "",
@@ -501,17 +491,15 @@ data class AgreementDispute(
     val replies: List<DisputeReply> = emptyList(),
     val participantUids: List<String> = emptyList(),
     val participantEmails: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
 ) {
     val statusEnum: DisputeStatus
         get() = DisputeStatus.fromRaw(status)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class AuditLog(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val agreementId: String = "",
     val action: String = "",
     val actorUid: String = "",
@@ -522,13 +510,11 @@ data class AuditLog(
     val participantUids: List<String> = emptyList(),
     val participantEmails: List<String> = emptyList(),
     val participantPhones: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Timestamp? = null
 )
 
-@Keep
-@IgnoreExtraProperties
 data class Invitation(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val agreementId: String = "",
     val agreementCode: String = "",
     val agreementTitle: String = "",
@@ -541,7 +527,7 @@ data class Invitation(
     val purpose: String = InvitationPurpose.PARTY.name,
     val expiresAt: Timestamp? = null,
     val usedAt: Timestamp? = null,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAt: Timestamp? = null
 ) {
     val purposeEnum: InvitationPurpose
         get() = InvitationPurpose.fromRaw(purpose)

@@ -2,9 +2,23 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.AuthManager
+import com.example.data.AgreementRepository
 import com.example.data.AuthRateLimiter
-import com.google.firebase.FirebaseTooManyRequestsException
+import com.example.data.DEFAULT_LOCAL_NAME
+import com.example.data.LOCAL_USER_ID
+import com.example.data.local.MeethaqDatabase
+import com.example.data.toArabicErrorMessage
+import com.example.model.AgreementStatus
+import com.example.model.AgreementType
+import com.example.model.CurrencyCode
+import com.example.model.Party
+import com.example.model.PaymentConfirmationMode
+import com.example.model.PaymentMethodType
+import com.example.model.ThemePreference
+import com.example.model.Witness
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -21,12 +35,21 @@ class AuthSecurityTest {
 
     private lateinit var context: Context
     private lateinit var rateLimiter: AuthRateLimiter
+    private lateinit var db: MeethaqDatabase
+    private lateinit var repository: AgreementRepository
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         rateLimiter = AuthRateLimiter(context)
         rateLimiter.resetOnSuccess()
+        db = MeethaqDatabase.createInMemory(context)
+        repository = AgreementRepository(db.meethaqDao())
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
     }
 
     @Test
@@ -98,17 +121,143 @@ class AuthSecurityTest {
     }
 
     @Test
-    fun `auth errors map to generic non-leaking Arabic messages`() {
-        val rawException = RuntimeException("user-not-found: internal stack details uid=123")
-        val message = AuthManager.toGenericAuthError(rawException)
-        assertFalse(message.contains("user-not-found"))
-        assertFalse(message.contains("uid=123"))
+    fun `repository error mapper preserves readable messages and provides safe fallback`() {
+        val blankMsg = toArabicErrorMessage(RuntimeException(""))
+        assertTrue(blankMsg.contains("حدث خطأ"))
 
-        val tooMany = AuthManager.toGenericAuthError(
-            FirebaseTooManyRequestsException("Quota exceeded")
-        )
-        assertFalse(tooMany.contains("Quota"))
-        assertTrue(tooMany.contains("المحاولة لاحقاً"))
+        val explicitMsg = toArabicErrorMessage(IllegalArgumentException("عنوان الميثاق مطلوب"))
+        assertEquals("عنوان الميثاق مطلوب", explicitMsg)
+    }
+
+    @Test
+    fun `local profile initializes without account and persists updates in Room`() = runTest {
+        val initial = repository.ensureLocalUserProfile().getOrThrow()
+        assertEquals(LOCAL_USER_ID, initial.userId)
+        assertEquals(DEFAULT_LOCAL_NAME, initial.fullName)
+        assertEquals(ThemePreference.SYSTEM, initial.themePreferenceEnum)
+
+        repository.updateUserProfile("أحمد المنصور", "+967773429852").getOrThrow()
+        repository.updateThemePreference(ThemePreference.DARK).getOrThrow()
+
+        val observed = repository.observeUserProfile().first()
+        assertEquals("أحمد المنصور", observed?.fullName)
+        assertEquals("+967773429852", observed?.phone)
+        assertEquals(ThemePreference.DARK, observed?.themePreferenceEnum)
+    }
+
+    @Test
+    fun `offline agreement creation, multi-party signing, approval, payment, and vault persist in Room`() = runTest {
+        val agreementId = repository.createOrUpdateAgreement(
+            existingAgreement = null,
+            title = "عقد توريد وشراكة محلي",
+            type = AgreementType.PARTNERSHIP,
+            description = "اتفاق توريد بضائع وتسوية الدفعات على دفعتين.",
+            amount = 10_000.0,
+            currency = CurrencyCode.SAR,
+            paymentMethod = PaymentMethodType.BANK_TRANSFER,
+            agreementDate = "2026-12-03",
+            startDate = "2026-12-03",
+            dueDate = "2027-01-30",
+            rights = listOf("استلام البضاعة مطابقة للمواصفات"),
+            obligations = listOf("سداد المبلغ في الموعد"),
+            specialTerms = listOf("التحكيم الودي عند الخلاف"),
+            invitedParties = listOf(
+                Party(name = "طرف أول", phone = "", role = "الطرف الأول"),
+                Party(name = "طرف ثاني", phone = "+966501234567", role = "الطرف الثاني")
+            ),
+            witnesses = listOf(
+                Witness(name = "شاهد أول", phone = "+966551112223")
+            ),
+            attachments = emptyList(),
+            submitAsPending = true
+        ).getOrThrow()
+
+        val created = repository.observeAgreementById(agreementId = agreementId).first()!!
+        assertEquals(AgreementStatus.PENDING, created.statusEnum)
+
+        val otpChallenge = repository.sendVerificationOtp(context, created, "التحقق المحلي").getOrThrow()
+        val otpCheck = repository.verifyVerificationOtp(context, created, otpChallenge.challengeId, otpChallenge.verificationCode).getOrThrow()
+        assertTrue(otpCheck.verified)
+
+        // Sign Party 1, Party 2, and Witness 1 locally
+        repository.signAgreement(
+            appContext = context,
+            agreement = created,
+            phoneVerified = true,
+            biometricVerified = false,
+            credentialId = null,
+            verificationMethod = "OTP_LOCAL",
+            signatureHex = null,
+            targetRole = "PARTY",
+            targetIndex = 0
+        ).getOrThrow()
+
+        val afterP1 = repository.observeAgreementById(agreementId = agreementId).first()!!
+        repository.signAgreement(
+            appContext = context,
+            agreement = afterP1,
+            phoneVerified = false,
+            biometricVerified = true,
+            credentialId = "cred_p2",
+            verificationMethod = "BIOMETRIC",
+            signatureHex = null,
+            targetRole = "PARTY",
+            targetIndex = 1
+        ).getOrThrow()
+
+        val afterP2 = repository.observeAgreementById(agreementId = agreementId).first()!!
+        repository.signAgreement(
+            appContext = context,
+            agreement = afterP2,
+            phoneVerified = true,
+            biometricVerified = false,
+            credentialId = null,
+            verificationMethod = "OTP_LOCAL",
+            signatureHex = null,
+            targetRole = "WITNESS",
+            targetIndex = 0
+        ).getOrThrow()
+
+        val readyToLock = repository.observeAgreementById(agreementId = agreementId).first()!!
+        assertTrue(readyToLock.allPartiesSigned)
+        assertTrue(readyToLock.allWitnessesSigned)
+
+        repository.approveAgreement(readyToLock, "اعتماد محلي مكتمل").getOrThrow()
+        val approved = repository.observeAgreementById(agreementId = agreementId).first()!!
+        assertEquals(AgreementStatus.APPROVED, approved.statusEnum)
+        assertEquals(64, approved.approvedHash.length)
+
+        // Payment recording & confirmation updates paidTotal
+        repository.recordPayment(
+            agreement = approved,
+            amount = 4_000.0,
+            method = PaymentMethodType.BANK_TRANSFER,
+            receiptReference = "REF-1001",
+            paymentDateText = "2026-12-03",
+            attachment = null
+        ).getOrThrow()
+        val pendingPayment = repository.observeAgreementPayments(agreement = approved).first().single()
+        repository.confirmPayment(
+            agreement = approved,
+            payment = pendingPayment,
+            mode = PaymentConfirmationMode.FULL,
+            confirmedAmountInput = 4_000.0,
+            note = "تم الاستلام",
+            witnessOtpChallengeId = null
+        ).getOrThrow()
+        val afterPayment = repository.observeAgreementById(agreementId = agreementId).first()!!
+        assertEquals(4_000.0, afterPayment.paidTotal, 0.01)
+
+        // Vault document persists locally
+        repository.addVaultDocument(
+            title = "صك وكالة",
+            category = "وثيقة رسمية",
+            referenceCode = "DOC-2026",
+            notes = "نسخة أصلية"
+        ).getOrThrow()
+        val vaultDocs = repository.observeVaultDocuments().first()
+        assertEquals(1, vaultDocs.size)
+        assertEquals("صك وكالة", vaultDocs.first().title)
     }
 
     @Test

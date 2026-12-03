@@ -86,7 +86,7 @@ import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.PendingBlue
 import com.example.ui.theme.PendingBlueContainerDark
 import com.example.ui.theme.PendingBlueContainerLight
-import com.google.firebase.Timestamp
+import com.example.model.Timestamp
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Locale

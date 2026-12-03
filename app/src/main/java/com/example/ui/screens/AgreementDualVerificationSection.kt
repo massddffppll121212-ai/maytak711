@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -90,7 +91,9 @@ fun DualVerificationSection(
         biometricVerified: Boolean,
         credentialId: String?,
         verificationMethod: String,
-        signatureHex: String?
+        signatureHex: String?,
+        targetRole: String,
+        targetIndex: Int
     ) -> Unit,
     onApproveAndLockAgreement: (note: String?) -> Unit,
     onLocalFeedbackError: (String) -> Unit
@@ -105,29 +108,61 @@ fun DualVerificationSection(
     var showFinalizeDialog by remember { mutableStateOf(false) }
     var finalizeNoteInput by remember { mutableStateOf("") }
 
-    val matchingParty: Party? = remember(agreement.parties, currentUserId, currentUserEmail, currentUserPhone) {
-        agreement.parties.firstOrNull { p ->
-            p.uid == currentUserId ||
-                (currentUserEmail.isNotBlank() && p.email.equals(currentUserEmail, ignoreCase = true)) ||
-                (currentUserPhone.isNotBlank() && p.phone.trim() == currentUserPhone.trim())
-        }
-    }
-    val matchingWitness: Witness? = remember(agreement.witnesses, currentUserId, currentUserEmail, currentUserPhone) {
-        agreement.witnesses.firstOrNull { w ->
-            w.uid == currentUserId ||
-                (currentUserEmail.isNotBlank() && w.email.equals(currentUserEmail, ignoreCase = true)) ||
-                (currentUserPhone.isNotBlank() && w.phone.trim() == currentUserPhone.trim())
+    data class SignerOption(
+        val roleType: String,
+        val index: Int,
+        val label: String,
+        val phone: String,
+        val signed: Boolean,
+        val verifiedPhone: Boolean,
+        val biometricVerified: Boolean,
+        val verificationMethod: String?
+    )
+
+    val allSigners = remember(agreement.parties, agreement.witnesses) {
+        buildList {
+            agreement.parties.forEachIndexed { idx, p ->
+                add(
+                    SignerOption(
+                        roleType = "PARTY",
+                        index = idx,
+                        label = "${p.name.ifBlank { "الطرف ${idx + 1}" }} (${p.role})",
+                        phone = p.phone,
+                        signed = p.approved,
+                        verifiedPhone = p.verifiedPhone,
+                        biometricVerified = p.biometricVerified,
+                        verificationMethod = p.verificationMethod
+                    )
+                )
+            }
+            agreement.witnesses.forEachIndexed { idx, w ->
+                add(
+                    SignerOption(
+                        roleType = "WITNESS",
+                        index = idx,
+                        label = "${w.name.ifBlank { "شاهد ${idx + 1}" }} (شاهد)",
+                        phone = w.phone,
+                        signed = w.approvedAtMillis != null,
+                        verifiedPhone = w.verifiedPhone,
+                        biometricVerified = w.biometricVerified,
+                        verificationMethod = w.verificationMethod
+                    )
+                )
+            }
         }
     }
 
-    val isCallerListedSigner = matchingParty != null || matchingWitness != null
-    val callerAlreadySigned = (matchingParty?.approved == true) || (matchingWitness?.approvedAtMillis != null)
-    val callerPhoneVerified = (matchingParty?.verifiedPhone == true) ||
-        (matchingWitness?.verifiedPhone == true) ||
-        otpVerifiedLocallyForAgreement
+    val unsignedSigners = remember(allSigners) { allSigners.filter { !it.signed } }
+    var selectedSignerKey by remember(agreement.id, unsignedSigners.size) {
+        mutableStateOf(unsignedSigners.firstOrNull()?.let { "${it.roleType}_${it.index}" }.orEmpty())
+    }
+    val activeSigner = unsignedSigners.firstOrNull { "${it.roleType}_${it.index}" == selectedSignerKey }
+        ?: unsignedSigners.firstOrNull()
+
+    val callerAlreadySigned = unsignedSigners.isEmpty()
+    val callerPhoneVerified = (activeSigner?.verifiedPhone == true) || otpVerifiedLocallyForAgreement
     val callerBiometricReady = pendingBiometricSignature != null ||
-        (matchingParty?.biometricVerified == true) ||
-        (matchingWitness?.biometricVerified == true)
+        (activeSigner?.biometricVerified == true)
 
     val signedPartiesCount = agreement.parties.count { it.approved }
     val totalPartiesCount = agreement.parties.size.coerceAtLeast(1)
@@ -216,8 +251,42 @@ fun DualVerificationSection(
                 }
             }
 
-            if (agreement.statusEnum == AgreementStatus.PENDING && isCallerListedSigner) {
-                if (!callerAlreadySigned) {
+            if (agreement.statusEnum == AgreementStatus.PENDING && allSigners.isNotEmpty()) {
+                if (!callerAlreadySigned && activeSigner != null) {
+                    if (unsignedSigners.size > 1) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "اختر الطرف أو الشاهد الموقّع الآن:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                unsignedSigners.forEach { option ->
+                                    val key = "${option.roleType}_${option.index}"
+                                    val isSelected = key == "${activeSigner.roleType}_${activeSigner.index}"
+                                    androidx.compose.material3.FilterChip(
+                                        selected = isSelected,
+                                        onClick = { selectedSignerKey = key },
+                                        label = { Text(option.label) },
+                                        modifier = Modifier.testTag("signer_chip_$key")
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "الموقّع الحالي: ${activeSigner.label}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = GoldMetallic,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
                     // PHASE 1: OTP Verification
                     Surface(
                         shape = MaterialTheme.shapes.medium,
@@ -251,9 +320,7 @@ fun DualVerificationSection(
                                 }
                             }
 
-                            val targetHint = matchingParty?.phone?.ifBlank { matchingParty.email }
-                                ?: matchingWitness?.phone?.ifBlank { matchingWitness.email }
-                                ?: currentUserPhone.ifBlank { currentUserEmail }
+                            val targetHint = activeSigner.phone.ifBlank { currentUserPhone.ifBlank { activeSigner.label } }
 
                             OutlinedButton(
                                 onClick = { onRequestOtp(targetHint) },
@@ -373,8 +440,9 @@ fun DualVerificationSection(
                                 onClick = {
                                     if (activity == null) {
                                         try {
+                                            val signerAliasKey = "${currentUserId}_${activeSigner.roleType}_${activeSigner.index}"
                                             val (credId, sigHex) = BiometricSigner.signChallengeWithKeystore(
-                                                uid = currentUserId,
+                                                uid = signerAliasKey,
                                                 challengePayload = "${agreement.agreementCode}|${agreement.contentHash}"
                                             )
                                             onBiometricSigned(
@@ -389,9 +457,10 @@ fun DualVerificationSection(
                                             onLocalFeedbackError("تعذّر التوقيع عبر مفتاح الأمان المحلي على هذا الجهاز.")
                                         }
                                     } else {
+                                        val signerAliasKey = "${currentUserId}_${activeSigner.roleType}_${activeSigner.index}"
                                         BiometricSigner.authenticateAndSign(
                                             activity = activity,
-                                            uid = currentUserId,
+                                            uid = signerAliasKey,
                                             agreementCode = agreement.agreementCode,
                                             versionHash = agreement.contentHash,
                                             onSuccess = { result -> onBiometricSigned(result) },
@@ -427,7 +496,7 @@ fun DualVerificationSection(
                         }
                     }
 
-                    // PHASE 3: Confirm Approval (Server transactional sign)
+                    // PHASE 3: Confirm Approval
                     Button(
                         onClick = {
                             val method = when {
@@ -438,17 +507,19 @@ fun DualVerificationSection(
                                 pendingBiometricSignature != null ->
                                     pendingBiometricSignature.verificationMethod
                                 callerPhoneVerified -> "OTP_VERIFIED_ONLY"
-                                else -> "UNVERIFIED"
+                                else -> "BIOMETRIC_PRECAPTURED"
                             }
                             onSignAgreement(
                                 callerPhoneVerified,
-                                pendingBiometricSignature?.biometricVerified == true,
+                                pendingBiometricSignature?.biometricVerified == true || activeSigner.biometricVerified,
                                 pendingBiometricSignature?.credentialId,
                                 method,
-                                pendingBiometricSignature?.signatureHex
+                                pendingBiometricSignature?.signatureHex,
+                                activeSigner.roleType,
+                                activeSigner.index
                             )
                         },
-                        enabled = !isBusy && (callerPhoneVerified || pendingBiometricSignature != null),
+                        enabled = !isBusy && (callerPhoneVerified || pendingBiometricSignature != null || activeSigner.biometricVerified),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
@@ -460,12 +531,13 @@ fun DualVerificationSection(
                     ) {
                         Icon(Icons.Filled.Draw, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("تأكيد الموافقة وتثبيت توقيعي", fontWeight = FontWeight.Bold)
+                        Text("تثبيت توقيع: ${activeSigner.label}", fontWeight = FontWeight.Bold)
                     }
                 } else {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = EmeraldVerified.copy(alpha = 0.12f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.45f))
                     ) {
                         Row(
@@ -475,8 +547,9 @@ fun DualVerificationSection(
                         ) {
                             Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = EmeraldVerified)
                             Text(
-                                text = "تم توثيق توقيعك على هذه النسخة (${matchingParty?.verificationMethod ?: matchingWitness?.verificationMethod ?: "موثّق"}).",
+                                text = "اكتمل توثيق توقيع جميع الأطراف والشهود. يمكنك الآن تنفيذ القفل والاعتماد النهائي.",
                                 style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -593,8 +666,11 @@ fun DualVerificationSection(
                     onClick = {
                         showPasskeyFallbackDialog = false
                         try {
+                            val signerAliasKey = activeSigner?.let {
+                                "${currentUserId}_${it.roleType}_${it.index}"
+                            } ?: currentUserId
                             val (credId, sigHex) = BiometricSigner.signChallengeWithKeystore(
-                                uid = currentUserId,
+                                uid = signerAliasKey,
                                 challengePayload = "${agreement.agreementCode}|${agreement.contentHash}|${System.currentTimeMillis()}"
                             )
                             onBiometricSigned(
@@ -626,7 +702,7 @@ fun DualVerificationSection(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "سيتم التحقق عبر معاملة Firestore الذرية (Transaction) من توقيع جميع الأطراف والشهود، ثم حساب approvedHash وتثبيت النسخة نهائياً."
+                        "سيتم التحقق من توقيع جميع الأطراف والشهود، وحساب البصمة المعتمدة approvedHash وتثبيت النسخة وقفلها نهائياً."
                     )
                     OutlinedTextField(
                         value = finalizeNoteInput,
@@ -671,7 +747,7 @@ fun AmendmentsSection(
         proposedObligations: List<String>,
         proposedSpecialTerms: List<String>
     ) -> Unit,
-    onRespondToAmendment: (AgreementAmendment, approve: Boolean, note: String?) -> Unit
+    onRespondToAmendment: (AgreementAmendment, approve: Boolean, note: String?, targetPartyKey: String?) -> Unit
 ) {
     var showRequestDialog by remember { mutableStateOf(false) }
     var reasonInput by remember { mutableStateOf("") }
@@ -748,13 +824,16 @@ fun AmendmentsSection(
 
             amendments.forEach { amend ->
                 val isPending = amend.statusEnum == AmendmentStatus.PENDING
-                val callerKey = if (callerPartyIdx >= 0) {
-                    amend.requiredPartyKeys.getOrNull(callerPartyIdx)
-                        ?: "p$callerPartyIdx:${agreement.parties[callerPartyIdx].canonicalKey()}"
-                } else {
-                    ""
+                val nextPendingPartyIdx = agreement.parties.indexOfFirst { party ->
+                    val idx = agreement.parties.indexOf(party)
+                    val key = amend.requiredPartyKeys.getOrNull(idx) ?: "p$idx:${party.canonicalKey()}"
+                    key !in amend.approvedPartyKeys
                 }
-                val callerAlreadyVoted = callerKey.isNotBlank() && callerKey in amend.approvedPartyKeys
+                val nextPendingKey = if (nextPendingPartyIdx >= 0) {
+                    amend.requiredPartyKeys.getOrNull(nextPendingPartyIdx)
+                        ?: "p$nextPendingPartyIdx:${agreement.parties[nextPendingPartyIdx].canonicalKey()}"
+                } else ""
+                val nextPendingName = agreement.parties.getOrNull(nextPendingPartyIdx)?.name.orEmpty()
 
                 Surface(
                     shape = MaterialTheme.shapes.medium,
@@ -819,13 +898,21 @@ fun AmendmentsSection(
                             fontWeight = FontWeight.SemiBold
                         )
 
-                        if (isPending && callerPartyIdx >= 0 && !callerAlreadyVoted) {
+                        if (isPending && nextPendingKey.isNotBlank()) {
+                            if (nextPendingName.isNotBlank()) {
+                                Text(
+                                    text = "بانتظار موافقة: $nextPendingName",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = GoldMetallic,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = { onRespondToAmendment(amend, true, null) },
+                                    onClick = { onRespondToAmendment(amend, true, null, nextPendingKey) },
                                     enabled = !isBusy,
                                     modifier = Modifier
                                         .weight(1f)
@@ -836,7 +923,7 @@ fun AmendmentsSection(
                                     Text("موافقة على التعديل", fontWeight = FontWeight.Bold)
                                 }
                                 OutlinedButton(
-                                    onClick = { onRespondToAmendment(amend, false, null) },
+                                    onClick = { onRespondToAmendment(amend, false, null, nextPendingKey) },
                                     enabled = !isBusy,
                                     modifier = Modifier
                                         .weight(1f)

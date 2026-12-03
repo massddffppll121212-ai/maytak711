@@ -2,42 +2,38 @@
 
 # Security Summary
 
-A full-stack security audit and hardening pass was completed across the Android client, AI assistant prompt pipeline, biometric cryptography, Cloud Functions, Firestore Security Rules, and GitHub Actions workflow.
+A comprehensive security and functional audit of the Meethaq Android application was conducted and all identified vulnerabilities and Section 4 fingerprint UX bugs were remediated.
 
-### Key Vulnerabilities Remediated
+### Key Safeguards & Remediations
 
-1. **Removed Hardcoded Secrets, API Keys & Embedded Keystore Blobs**:
-   - Eliminated hardcoded Firebase API keys, project IDs, and OAuth client IDs from `MeethaqApplication.kt`, `MainActivity.kt`, and `AuthManager.kt` (`resolveWebClientId` now reads from generated resources and returns `null` cleanly if unconfigured).
-   - Removed the embedded base64 `debug.keystore` and `google-services.json` blobs from `.github/workflows/android.yml` so no credentials or signing material live in the CI pipeline.
+1. **Local Database & Backup Hardening (`AndroidManifest.xml`, `backup_rules.xml`, `data_extraction_rules.xml`)**:
+   - Disabled unencrypted device/cloud auto-backups (`android:allowBackup="false"`) and explicitly excluded the local Room database (`meethaq_local.db`, `-wal`, `-shm`) alongside local preference XML files (`meethaq_auth_security_prefs.xml`, `meethaq_wizard_autosave.xml`) from backup and device-transfer rules.
 
-2. **Enforced Firebase App Check Initialization & Runtime Consistency**:
-   - Implemented `AppCheckConfig.kt` (`configureAppCheck`) invoked immediately after `super.onCreate` in `MainActivity` and in `onNewIntent`: uses `DebugAppCheckProviderFactory` (with `.commit()` on stored debug secrets) in `BuildConfig.DEBUG` and `PlayIntegrityAppCheckProviderFactory` / `RecaptchaEnterprise` in release builds.
-   - Updated `SettingsScreen.kt` to display the active runtime provider accurately instead of a static label.
+2. **Hardware-Bound Biometric Keystore & Per-Signer Key Isolation (`BiometricSigner.kt`, `AgreementDualVerificationSection.kt`)**:
+   - Canonicalized AndroidKeyStore key aliases using SHA-256 hashes of the signer identifier (`meethaq_bio_key_<hash>` / `meethaq_passkey_<hash>`).
+   - Configured biometric signing keys with `setUserAuthenticationRequired(true)` and bound `BiometricPrompt` directly to `BiometricPrompt.CryptoObject(Signature)` with automatic recovery on `KeyPermanentlyInvalidatedException`.
+   - Fixed `DualVerificationSection` so each party and witness uses their own isolated signer key (`${currentUserId}_${roleType}_${index}`) instead of sharing one shared keypair.
 
-3. **Prompt Injection Defense & Safe Error Handling in AI Assistant**:
-   - Separated system instructions via `systemInstruction` on the Gemini generative model (`AiAssistantSection.kt`) and wrapped agreement fields inside escaped, length-bounded `<agreement_data>...</agreement_data>` XML delimiters so untrusted contract descriptions cannot override assistant directives.
-   - Replaced raw exception string interpolation in UI errors with generic Arabic messages and properly re-threw coroutine `CancellationException` while catching `TimeoutCancellationException`.
+3. **Full Integrity Verification & Transaction Atomicity (`AgreementHasher.kt`, `AgreementRepository.kt`, `CreateAgreementScreen.kt`)**:
+   - Enforced `approvedHash` validation inside `AgreementHasher.verifyAgreementIntegrity` whenever an agreement is locked (`approvedHash.isNotBlank()`), closing the bypass where modified `parties`, `witnesses`, or `credentialId` values on locked agreements passed content-only hash checks.
+   - Wrapped multi-table Room writes (`createOrUpdateAgreement`, `signAgreement`, `respondToAmendment`, `confirmPayment`, `openDispute`) in atomic `RoomDatabase.withTransaction` blocks.
+   - Enforced finite range validation (`.isFinite() && in 0.0..10_000_000_000.0`) on agreement, amendment, and payment amounts, disallowed recording payments on `EXPIRED` agreements, sanitized decimal input to a single separator, and added a 10 MB read limit on ID photo URIs to prevent OOM crashes.
 
-4. **Fail-Closed Biometric Keystore Signing & Multi-Party Approval Integrity**:
-   - Removed insecure deterministic SHA-256 fallback paths from `BiometricSigner.signChallengeWithKeystore` and `CreateAgreementScreen.triggerFingerprint` / `AgreementDualVerificationSection.kt`; hardware/biometric failures now surface clean error feedback and abort without forging signatures.
-   - Enforced `approved = false` on parties and `approvedAtMillis = null` on witnesses during contract creation and draft saves, preventing creators from self-approving counterparties before invitation acceptance.
-
-5. **Identity, Membership & Phone Verification Hardening**:
-   - Removed client-side `markPhoneVerified` (`AgreementRepository.kt`) and the spurious `users/{uid}` `phoneVerified = true` self-write from per-agreement OTP checks (`AgreementSecurityWorkflows.kt`); Firestore rules now block clients from self-promoting `phoneVerified` unless backed by a verified Firebase phone auth token.
-   - Added explicit agreement membership authorization checks in `requestEdits`, `markAgreementExpired`, `openDispute`, and `replyToDispute`, plus `DashboardScreen` / `AgreementsListScreen` `pendingForMe` membership filtering.
-   - Masked `inviteeEmail` on the unauthenticated public invitation lookup view (`InvitePublicScreen.kt`) and removed no-op download buttons in `VaultScreen.kt`.
-
-6. **Cloud Functions & Firestore Security Rules Hardening**:
-   - Replaced `Math.random()` in `sendOtp` and `generateCertificate` with `crypto.randomInt`, upgraded OTP hash verification to `crypto.timingSafeEqual`, stripped participant PII and raw PINs from public `/certificates/{publicId}` documents, fixed `openDispute` schema fields, and enforced `isMemberAuth` authorization checks across `approveAgreement`, `requestAmendment`, `confirmPayment`, `generateCertificate`, and `openDispute`.
-   - Enforced zero-trust transactional constraints in `firestore.rules` across `approvals` (single-use, max 5 attempts, future expiry), `signatures` (append-only, dual-factor required on `PENDING`), `payments` (distinct recipient or OTP-verified witness required, `getAfter` atomic link to `agreements.paidTotal`), `amendments`, `agreements`, `invitations`, and `inheritanceRequests`.
-   - Excluded local security and auto-save preference files (`meethaq_auth_security_prefs.xml`, `meethaq_wizard_autosave.xml`) from Android cloud backups and device transfers (`backup_rules.xml`, `data_extraction_rules.xml`).
+4. **Section 4 Fingerprint Storage, Deep-Link Verification & WhatsApp Sharing (`CreateAgreementScreen.kt`, `DraftAutoSaveStore.kt`, `VerifyAndAccountScreen.kt`, `AgreementDetailScreen.kt`, `AgreementPaymentsSection.kt`, `MainActivity.kt`, `MeethaqApp.kt`)**:
+   - Added an explicit AndroidKeyStore EC P-256 Passkey confirmation dialog when no hardware biometric or screen lock is enrolled, and cleared keyboard focus when placing fingerprints.
+   - Kept the fingerprint save box, verification link box (`https://meethaq.app/verify/BIO-...`), and direct WhatsApp send controls (targeting entered party/witness phone numbers plus a batch send action) visible in Section 4.
+   - Persisted Section 4 captured fingerprints across `DraftAutoSaveStore`, `CreateAgreementScreen.performSubmit`, and `AgreementRepository.createOrUpdateAgreement` (`LocalSignatureEntity` + `approved` / `approvedAtMillis`).
+   - Added `/verify` and `meethaq://verify` deep-link handling from `AndroidManifest.xml` through `MainActivity` -> `MeethaqApp` -> `VerifyScreen`, upgraded accessible button heights in `PartyDetailRow` to `48.dp`, wrapped external share choosers in safe exception handling, and removed six unreferenced legacy UI screen files.
 
 ---
 
 ## PoC Verification
 
-- **GitHub Actions Workflow Verification**: Verified `.github/workflows/android.yml` executes `./gradlew assembleDebug` and uploads `app/build/outputs/apk/debug/*.apk` via `actions/upload-artifact@v4` with zero signing steps and zero embedded secrets.
-- **Android Build & JVM Unit/Robolectric Suite**:
-  - Verified APK compilation via `compile_applet`.
-  - Verified `:app:testDebugUnitTest` passes across `ExampleUnitTest`, `ExampleRobolectricTest` (including IEEE-754 decimal `ArabicTafqeet` rounding/carry, `DraftAutoSaveStore` time persistence, and `AgreementHasher` tamper checks), `AgreementCoreUnitTest`, `AuthSecurityTest`, and `DualVerificationAndFinanceTest`.
-- **Firestore Rules Syntax & Test Suite Check**: Validated `firestore.test.js` syntax via `node --check firestore.test.js` and aligned all rule assertions with zero-trust creation and approval transitions.
+- **Section 4 Fingerprint & Integrity Verification Suite (`Section4AndSecurityTest.kt`)**:
+  - Verified `AgreementHasher.verifyAgreementIntegrity` rejects a forged `credentialId` inside `parties` on a locked `APPROVED` agreement even when `contentHash` is unchanged.
+  - Verified `extractBioVerifyCode` parses `https://meethaq.app/verify/BIO-...`, `https://meethaq.app/verify/bio_BIO-...`, and `meethaq://verify/...` links, and `normalizeWhatsAppDigits` cleans local and international phone formats.
+  - Verified `DraftAutoSaveStore` retains party and witness fingerprint codes, verification methods, and timestamps across save/reload cycles.
+  - Verified `AgreementRepository` atomically persists Section 4 fingerprints into `LocalSignatureEntity` rows and rejects `Double.POSITIVE_INFINITY` and `EXPIRED`-agreement payments.
+- **Full Build & Test Suite Verification**:
+  - Executed `gradle :app:testDebugUnitTest` across `ExampleUnitTest`, `ExampleRobolectricTest`, `AgreementCoreUnitTest`, `AuthSecurityTest`, `DualVerificationAndFinanceTest`, and `Section4AndSecurityTest`.
+  - Executed `compile_applet` to confirm clean Android APK compilation.

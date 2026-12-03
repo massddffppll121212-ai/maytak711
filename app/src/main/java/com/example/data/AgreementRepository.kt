@@ -2,16 +2,31 @@ package com.example.data
 
 import android.content.Context
 import android.os.Build
-import com.example.R
+import androidx.room.withTransaction
 import com.example.crypto.AgreementHasher
+import com.example.data.local.LocalAmendmentEntity
+import com.example.data.local.LocalAuditLogEntity
+import com.example.data.local.LocalDisputeEntity
+import com.example.data.local.LocalInvitationEntity
+import com.example.data.local.LocalOtpApprovalEntity
+import com.example.data.local.LocalPaymentEntity
+import com.example.data.local.LocalSignatureEntity
+import com.example.data.local.LocalUserProfileEntity
+import com.example.data.local.LocalVaultDocEntity
+import com.example.data.local.MeethaqDao
+import com.example.data.local.MeethaqDatabase
+import com.example.data.local.MeethaqJsonMapper
+import com.example.data.local.toEntity
 import com.example.model.Agreement
 import com.example.model.AgreementAmendment
+import com.example.model.AgreementAttachment
 import com.example.model.AgreementDispute
 import com.example.model.AgreementPayment
 import com.example.model.AgreementSignature
 import com.example.model.AgreementStatus
 import com.example.model.AgreementType
 import com.example.model.AgreementVersion
+import com.example.model.AmendmentStatus
 import com.example.model.AuditLog
 import com.example.model.CurrencyCode
 import com.example.model.DisputeReply
@@ -24,497 +39,222 @@ import com.example.model.PaymentConfirmationMode
 import com.example.model.PaymentMethodType
 import com.example.model.PaymentStatus
 import com.example.model.ThemePreference
+import com.example.model.Timestamp
 import com.example.model.UserProfile
-import com.example.model.UserSession
 import com.example.model.VaultDocument
 import com.example.model.Witness
-import com.example.model.AgreementAttachment
-import com.google.firebase.Firebase
-import com.google.firebase.Timestamp
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
-import java.text.NumberFormat
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
-sealed interface PublicInvitationLookup {
-    data class Valid(val invitation: Invitation) : PublicInvitationLookup
-    data class Expired(val invitation: Invitation) : PublicInvitationLookup
-    data class AlreadyUsed(val invitation: Invitation) : PublicInvitationLookup
-    data object InvalidToken : PublicInvitationLookup
-    data object NotFound : PublicInvitationLookup
-    data class Error(val message: String) : PublicInvitationLookup
+const val LOCAL_USER_ID = "local_user"
+const val DEFAULT_LOCAL_NAME = "مستخدم ميثاق"
+
+data class OtpChallengeIssued(
+    val challengeId: String,
+    val agreementId: String,
+    val verificationCode: String,
+    val expiresAtMillis: Long,
+    val targetIdentifier: String
+)
+
+data class OtpVerificationOutcome(
+    val verified: Boolean,
+    val remainingAttempts: Int,
+    val message: String
+)
+
+fun toArabicErrorMessage(error: Throwable?): String {
+    if (error is CancellationException) throw error
+    return error?.localizedMessage?.takeIf { it.isNotBlank() }
+        ?: "حدث خطأ غير متوقع أثناء تنفيذ العملية."
 }
 
 class AgreementRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val dao: MeethaqDao,
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { it() }
 ) {
-    private val workflows = AgreementSecurityWorkflows(db, auth)
-
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+    constructor(database: MeethaqDatabase) : this(
+        dao = database.meethaqDao(),
+        runInTransaction = { block -> database.withTransaction { block() } }
     )
 
-    private data class ActorIdentity(
-        val uid: String,
-        val email: String,
-        val phone: String,
-        val name: String
-    )
+    constructor(context: Context) : this(MeethaqDatabase.getInstance(context))
 
-    private fun requireUserId(): String {
-        val uid = auth.currentUser?.uid
-        if (uid.isNullOrBlank()) {
-            throw IllegalStateException("يجب تسجيل الدخول أولاً.")
-        }
-        return uid
-    }
-
-    private fun requireActorIdentity(): ActorIdentity {
-        val user = auth.currentUser ?: throw IllegalStateException("يجب تسجيل الدخول أولاً.")
-        val email = user.email?.trim()?.lowercase(Locale.US).orEmpty()
-        val phone = user.phoneNumber?.trim().orEmpty()
-        val name = user.displayName?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.take(120)
-            ?: email.substringBefore("@").takeIf { it.isNotBlank() }
-            ?: phone.takeIf { it.isNotBlank() }
-            ?: "مستخدم ميثاق"
-        return ActorIdentity(
-            uid = user.uid,
-            email = email,
-            phone = phone,
-            name = name.take(120)
+    private suspend fun getActorProfile(): UserProfile {
+        val existing = dao.getUserProfile(LOCAL_USER_ID)
+        if (existing != null) return existing.toDomain()
+        val now = System.currentTimeMillis()
+        val created = LocalUserProfileEntity(
+            userId = LOCAL_USER_ID,
+            fullName = DEFAULT_LOCAL_NAME,
+            phone = "",
+            photoUri = null,
+            phoneVerified = false,
+            biometricCredentialId = null,
+            preferredTheme = ThemePreference.SYSTEM.name,
+            createdAtMillis = now,
+            updatedAtMillis = now
         )
+        dao.upsertUserProfile(created)
+        return created.toDomain()
     }
 
-    private fun isMatchingPhone(a: String, b: String): Boolean {
-        val ca = a.trim()
-        val cb = b.trim()
-        return ca.isNotBlank() && cb.isNotBlank() && ca == cb
-    }
+    fun observeUserProfile(userId: String = LOCAL_USER_ID): Flow<UserProfile?> =
+        dao.observeUserProfile(userId).map { it?.toDomain() }
 
-    private fun isMemberIdentity(agreement: Agreement, actor: ActorIdentity): Boolean {
-        return agreement.ownerId == actor.uid ||
-            (actor.uid in agreement.participantUids) ||
-            (actor.email.isNotBlank() && agreement.participantEmails.any { it.equals(actor.email, ignoreCase = true) }) ||
-            (actor.phone.isNotBlank() && agreement.participantPhones.any { isMatchingPhone(it, actor.phone) })
-    }
-
-    private fun unwrapAndLogFirestoreError(
-        error: Throwable,
-        opType: OperationType,
-        path: String,
-        expectedUid: String
-    ) {
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val exceptionToLog = firestoreError ?: (error as? Exception)
-        if (exceptionToLog != null && auth.currentUser?.uid == expectedUid) {
-            handleFirestoreError(exceptionToLog, opType, path)
-        }
-    }
-
-    fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
-        require(userId.isNotBlank()) { "User ID must not be blank" }
-        val path = "users/$userId"
-        emitAll(
-            db.collection("users").document(userId)
-                .snapshots()
-                .map { snapshot ->
-                    if (!snapshot.exists()) null
-                    else snapshot.toObject(
-                        UserProfile::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.GET, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    fun observeVaultDocuments(userId: String): Flow<List<VaultDocument>> = flow {
-        require(userId.isNotBlank()) { "User ID must not be blank" }
-        val path = "users/$userId/vault"
-        emitAll(
-            db.collection("users").document(userId).collection("vault")
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        VaultDocument::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    fun observeSessions(userId: String): Flow<List<UserSession>> = flow {
-        require(userId.isNotBlank()) { "User ID must not be blank" }
-        val path = "users/$userId/sessions"
-        emitAll(
-            db.collection("users").document(userId).collection("sessions")
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        UserSession::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.lastSeenAt ?: it.createdAt ?: Timestamp(0, 0) }
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
-    }
+    fun observeVaultDocuments(userId: String = LOCAL_USER_ID): Flow<List<VaultDocument>> =
+        dao.observeVaultDocuments(userId).map { list -> list.map { it.toDomain() } }
 
     fun observeInvitations(
-        userId: String,
-        userEmail: String,
-        userPhone: String = auth.currentUser?.phoneNumber.orEmpty()
-    ): Flow<List<Invitation>> {
-        val normalizedEmail = userEmail.trim().lowercase(Locale.US)
-        val normalizedPhone = userPhone.trim()
-        val sentFlow = flow {
-            val path = "invitations"
-            emitAll(
-                db.collection(path)
-                    .whereEqualTo("inviterUid", userId)
-                    .snapshots()
-                    .map { snapshot ->
-                        snapshot.toObjects(
-                            Invitation::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
-                    }
-                    .catch { error ->
-                        unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                        throw error
-                    }
-            )
-        }
-        val flows = mutableListOf(sentFlow)
-        if (normalizedEmail.isNotBlank()) {
-            flows.add(flow {
-                val path = "invitations"
-                emitAll(
-                    db.collection(path)
-                        .whereEqualTo("inviteeEmail", normalizedEmail)
-                        .snapshots()
-                        .map { snapshot ->
-                            snapshot.toObjects(
-                                Invitation::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            )
-                        }
-                        .catch { error ->
-                            unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                            throw error
-                        }
-                )
-            })
-        }
-        if (normalizedPhone.isNotBlank()) {
-            flows.add(flow {
-                val path = "invitations"
-                emitAll(
-                    db.collection(path)
-                        .whereEqualTo("inviteePhone", normalizedPhone)
-                        .snapshots()
-                        .map { snapshot ->
-                            snapshot.toObjects(
-                                Invitation::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            )
-                        }
-                        .catch { error ->
-                            unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                            throw error
-                        }
-                )
-            })
-        }
-        return combine(flows) { lists ->
-            val merged = LinkedHashMap<String, Invitation>()
-            lists.forEach { list -> list.forEach { merged[it.id] = it } }
-            merged.values.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-        }
+        userId: String = LOCAL_USER_ID,
+        email: String = "",
+        phone: String = ""
+    ): Flow<List<Invitation>> =
+        dao.observeInvitations().map { list -> list.map { it.toDomain() } }
+
+    fun observeAllAgreements(
+        userId: String = LOCAL_USER_ID,
+        email: String = "",
+        phone: String = ""
+    ): Flow<List<Agreement>> =
+        dao.observeAllAgreements().map { list -> list.map { it.toDomain() } }
+
+    fun observeAgreementById(userId: String = LOCAL_USER_ID, agreementId: String): Flow<Agreement?> =
+        dao.observeAgreementById(agreementId).map { it?.toDomain() }
+
+    fun observeAgreementPayments(userId: String = LOCAL_USER_ID, agreement: Agreement): Flow<List<AgreementPayment>> =
+        dao.observePayments(agreement.id).map { list -> list.map { it.toDomain() } }
+
+    fun observeAgreementDisputes(userId: String = LOCAL_USER_ID, agreement: Agreement): Flow<List<AgreementDispute>> =
+        dao.observeDisputes(agreement.id).map { list -> list.map { it.toDomain() } }
+
+    fun observeAgreementAuditLogs(userId: String = LOCAL_USER_ID, agreement: Agreement): Flow<List<AuditLog>> =
+        dao.observeAuditLogs(agreement.id).map { list -> list.map { it.toDomain() } }
+
+    fun observeAgreementSignatures(userId: String = LOCAL_USER_ID, agreement: Agreement): Flow<List<AgreementSignature>> =
+        dao.observeSignatures(agreement.id).map { list -> list.map { it.toDomain() } }
+
+    fun observeAgreementAmendments(userId: String = LOCAL_USER_ID, agreement: Agreement): Flow<List<AgreementAmendment>> =
+        dao.observeAmendments(agreement.id).map { list -> list.map { it.toDomain() } }
+
+    fun observeAgreementApprovals(userId: String = LOCAL_USER_ID, agreement: Agreement): Flow<List<OtpChallengeRecord>> =
+        dao.observeOtpApprovals(agreement.id).map { list -> list.map { it.toDomain() } }
+
+    suspend fun ensureLocalUserProfile(): Result<UserProfile> = runCatching {
+        getActorProfile()
     }
 
-    data class SessionInitResult(
-        val sessionId: String,
-        val isNewDevice: Boolean,
-        val deviceLabel: String
-    )
-
-    suspend fun ensureUserProfileAndSession(appContext: Context): Result<SessionInitResult> {
-        val currentUser = auth.currentUser
-        val uid = currentUser?.uid
-        val path = "users/${uid ?: "unauthenticated"}"
-        return try {
-            val validUid = requireUserId()
-            val email = currentUser?.email?.trim()?.lowercase(Locale.US).orEmpty()
-            val (pendingName, pendingPhone) = AuthRateLimiter.consumePendingSignupInfo(appContext)
-            val authPhone = currentUser?.phoneNumber?.trim()?.take(30).orEmpty()
-            val finalPhone = authPhone.ifBlank { pendingPhone.orEmpty() }.take(30)
-            val phoneIsVerified = authPhone.isNotBlank()
-            val fullName = pendingName
-                ?.takeIf { it.isNotBlank() }
-                ?.take(120)
-                ?: currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() }?.take(120)
-                ?: email.substringBefore("@").ifEmpty { finalPhone.ifEmpty { "مستخدم ميثاق" } }.take(120)
-            val photoUrl = currentUser?.photoUrl?.toString()?.take(500)
-
-            val docRef = db.collection("users").document(validUid)
-            val existingSnap = docRef.get().await()
-            if (!existingSnap.exists()) {
-                val payload = mutableMapOf<String, Any>(
-                    "userId" to validUid,
-                    "fullName" to fullName,
-                    "email" to email,
-                    "phone" to finalPhone,
-                    "phoneVerified" to phoneIsVerified,
-                    "preferredTheme" to ThemePreference.SYSTEM.name,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (!photoUrl.isNullOrBlank()) {
-                    payload["photoURL"] = photoUrl
-                }
-                docRef.set(payload).await()
-            } else {
-                val updatePayload = mutableMapOf<String, Any>(
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (pendingName != null) {
-                    updatePayload["fullName"] = pendingName.take(120)
-                }
-                if (email.isNotBlank()) {
-                    updatePayload["email"] = email
-                }
-                if (authPhone.isNotBlank()) {
-                    updatePayload["phone"] = authPhone
-                    updatePayload["phoneVerified"] = true
-                } else if (!pendingPhone.isNullOrBlank()) {
-                    updatePayload["phone"] = pendingPhone.take(30)
-                }
-                if (!photoUrl.isNullOrBlank()) {
-                    updatePayload["photoURL"] = photoUrl
-                }
-                docRef.update(updatePayload).await()
-            }
-
-            val sessionResult = registerCurrentDeviceSession(appContext, validUid)
-            Result.success(sessionResult)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
-    }
-
-    private suspend fun registerCurrentDeviceSession(
-        appContext: Context,
-        uid: String
-    ): SessionInitResult {
-        val device = AuthRateLimiter.getDeviceLabel()
-        val userAgent = AuthRateLimiter.getUserAgent()
-        val ipHash = AuthRateLimiter.computeNetworkIpHash(appContext)
-        val sessionId = AuthRateLimiter.computeDeviceSessionId(appContext, uid)
-        val sessionsCol = db.collection("users").document(uid).collection("sessions")
-        val sessionRef = sessionsCol.document(sessionId)
-
-        val existing = sessionRef.get().await()
-        val isNewDevice: Boolean
-        if (!existing.exists()) {
-            val existingSessionsCount = try {
-                sessionsCol.limit(2).get().await().size()
-            } catch (_: Exception) {
-                0
-            }
-            isNewDevice = existingSessionsCount > 0
-            sessionRef.set(
-                mapOf(
-                    "userId" to uid,
-                    "device" to device,
-                    "userAgent" to userAgent,
-                    "ipHash" to ipHash,
-                    "revoked" to false,
-                    "lastSeenAt" to FieldValue.serverTimestamp(),
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-        } else {
-            isNewDevice = false
-            sessionRef.update(
-                mapOf(
-                    "device" to device,
-                    "userAgent" to userAgent,
-                    "revoked" to false,
-                    "lastSeenAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-        }
-        return SessionInitResult(
-            sessionId = sessionId,
-            isNewDevice = isNewDevice,
-            deviceLabel = device
+    suspend fun updateThemePreference(preference: ThemePreference): Result<Unit> = runCatching {
+        val current = dao.getUserProfile(LOCAL_USER_ID)
+        val now = System.currentTimeMillis()
+        val updated = (current ?: LocalUserProfileEntity(
+            userId = LOCAL_USER_ID,
+            fullName = DEFAULT_LOCAL_NAME,
+            phone = "",
+            photoUri = null,
+            phoneVerified = false,
+            biometricCredentialId = null,
+            preferredTheme = preference.name,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )).copy(
+            preferredTheme = preference.name,
+            updatedAtMillis = now
         )
+        dao.upsertUserProfile(updated)
     }
 
-    suspend fun revokeSession(sessionId: String): Result<Unit> {
-        val uid = auth.currentUser?.uid
-        val path = "users/${uid ?: "unauthenticated"}/sessions/$sessionId"
-        return try {
-            val validUid = requireUserId()
-            db.collection("users").document(validUid)
-                .collection("sessions").document(sessionId)
-                .update(
-                    mapOf(
-                        "revoked" to true,
-                        "lastSeenAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                .await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+    suspend fun updateUserProfile(fullName: String, phone: String): Result<Unit> = runCatching {
+        val cleanName = fullName.trim()
+        require(cleanName.length >= 2) { "الاسم الكامل يجب أن يكون حرفين على الأقل" }
+        val cleanPhone = phone.trim()
+        if (cleanPhone.isNotEmpty()) {
+            require(cleanPhone.matches(Regex("^\\+?[0-9]{7,15}$"))) { "صيغة رقم الهاتف غير صحيحة" }
         }
+        val current = dao.getUserProfile(LOCAL_USER_ID)
+        val now = System.currentTimeMillis()
+        val updated = (current ?: LocalUserProfileEntity(
+            userId = LOCAL_USER_ID,
+            fullName = cleanName,
+            phone = cleanPhone,
+            photoUri = null,
+            phoneVerified = cleanPhone.isNotEmpty(),
+            biometricCredentialId = null,
+            preferredTheme = ThemePreference.SYSTEM.name,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )).copy(
+            fullName = cleanName,
+            phone = cleanPhone,
+            phoneVerified = if (cleanPhone.isNotEmpty()) true else current?.phoneVerified == true,
+            updatedAtMillis = now
+        )
+        dao.upsertUserProfile(updated)
     }
 
-    suspend fun revokeAllSessions(): Result<Unit> {
-        val uid = auth.currentUser?.uid
-        val path = "users/${uid ?: "unauthenticated"}/sessions"
-        return try {
-            val validUid = requireUserId()
-            val snap = db.collection("users").document(validUid)
-                .collection("sessions")
-                .get()
-                .await()
-            if (!snap.isEmpty) {
-                val batch = db.batch()
-                snap.documents.forEach { doc ->
-                    batch.update(
-                        doc.reference,
-                        mapOf(
-                            "revoked" to true,
-                            "lastSeenAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-                batch.commit().await()
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
+    suspend fun updateUserPhone(phone: String): Result<Unit> = runCatching {
+        val cleanPhone = phone.trim()
+        require(cleanPhone.matches(Regex("^\\+?[0-9]{7,15}$"))) { "صيغة رقم الهاتف غير صحيحة" }
+        val current = dao.getUserProfile(LOCAL_USER_ID)
+        val now = System.currentTimeMillis()
+        val updated = (current ?: LocalUserProfileEntity(
+            userId = LOCAL_USER_ID,
+            fullName = DEFAULT_LOCAL_NAME,
+            phone = cleanPhone,
+            photoUri = null,
+            phoneVerified = true,
+            biometricCredentialId = null,
+            preferredTheme = ThemePreference.SYSTEM.name,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )).copy(
+            phone = cleanPhone,
+            phoneVerified = true,
+            updatedAtMillis = now
+        )
+        dao.upsertUserProfile(updated)
     }
 
-    suspend fun updateUserProfile(
-        fullName: String,
-        phone: String,
-        photoURL: String? = null
-    ): Result<Unit> {
-        val uid = auth.currentUser?.uid
-        val path = "users/${uid ?: "unauthenticated"}"
-        return try {
-            val validUid = requireUserId()
-            val cleanName = fullName.trim().take(120)
-            val cleanPhone = phone.trim().take(30)
-            require(cleanName.length >= 2) { "يرجى إدخال الاسم الكامل (حرفين على الأقل)." }
-            val payload = mutableMapOf<String, Any>(
-                "fullName" to cleanName,
-                "phone" to cleanPhone,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (!photoURL.isNullOrBlank() && photoURL.startsWith("https://")) {
-                payload["photoURL"] = photoURL.take(500)
-            }
-            db.collection("users").document(validUid).update(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
+    suspend fun updateUserPhotoUri(photoUri: String): Result<Unit> = runCatching {
+        val current = dao.getUserProfile(LOCAL_USER_ID)
+        val now = System.currentTimeMillis()
+        val updated = (current ?: LocalUserProfileEntity(
+            userId = LOCAL_USER_ID,
+            fullName = DEFAULT_LOCAL_NAME,
+            phone = "",
+            photoUri = photoUri,
+            phoneVerified = false,
+            biometricCredentialId = null,
+            preferredTheme = ThemePreference.SYSTEM.name,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )).copy(
+            photoUri = photoUri,
+            updatedAtMillis = now
+        )
+        dao.upsertUserProfile(updated)
     }
 
-    suspend fun updateUserPhone(phone: String): Result<Unit> {
-        val uid = auth.currentUser?.uid
-        val path = "users/${uid ?: "unauthenticated"}"
-        return try {
-            val validUid = requireUserId()
-            val cleanPhone = phone.trim().take(30)
-            require(cleanPhone.length >= 6) { "يرجى إدخال رقم جوال صحيح." }
-            db.collection("users").document(validUid)
-                .update(
-                    mapOf(
-                        "phone" to cleanPhone,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                .await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updateThemePreference(preference: ThemePreference): Result<Unit> {
-        val uid = auth.currentUser?.uid
-        val path = "users/${uid ?: "unauthenticated"}"
-        return try {
-            val validUid = requireUserId()
-            db.collection("users").document(validUid)
-                .update(
-                    mapOf(
-                        "preferredTheme" to preference.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                .await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
+    suspend fun saveUserCredentialId(credentialId: String): Result<Unit> = runCatching {
+        val current = dao.getUserProfile(LOCAL_USER_ID)
+        val now = System.currentTimeMillis()
+        val updated = (current ?: LocalUserProfileEntity(
+            userId = LOCAL_USER_ID,
+            fullName = DEFAULT_LOCAL_NAME,
+            phone = "",
+            photoUri = null,
+            phoneVerified = false,
+            biometricCredentialId = credentialId,
+            preferredTheme = ThemePreference.SYSTEM.name,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )).copy(
+            biometricCredentialId = credentialId,
+            updatedAtMillis = now
+        )
+        dao.upsertUserProfile(updated)
     }
 
     suspend fun addVaultDocument(
@@ -522,331 +262,33 @@ class AgreementRepository(
         category: String,
         referenceCode: String,
         notes: String?
-    ): Result<String> {
-        var path = "users/vault"
-        return try {
-            val uid = requireUserId()
-            val cleanTitle = title.trim()
-            val cleanCategory = category.trim()
-            val cleanRef = referenceCode.trim()
-            val cleanNotes = notes?.trim()?.take(2000).orEmpty()
+    ): Result<String> = runCatching {
+        val cleanTitle = title.trim()
+        val cleanCategory = category.trim()
+        val cleanRef = referenceCode.trim()
+        require(cleanTitle.length >= 2) { "عنوان الوثيقة مطلوب" }
+        require(cleanCategory.length >= 2) { "تصنيف الوثيقة مطلوب" }
+        require(cleanRef.length >= 2) { "الرمز المرجعي مطلوب" }
 
-            require(cleanTitle.length in 2..160) { "عنوان الوثيقة يجب أن يكون بين حرفين و 160 حرفاً." }
-            require(cleanCategory.length in 2..60) { "التصنيف غير صالح." }
-            require(cleanRef.length in 2..64) { "الرمز المرجعي يجب أن يكون بين حرفين و 64 حرفاً." }
+        val cleanNotes = notes?.trim()?.takeIf { it.isNotEmpty() }
+        val now = System.currentTimeMillis()
+        val docId = AgreementHasher.generateToken("vlt")
+        val hash = AgreementHasher.computeSha256("$LOCAL_USER_ID|$cleanTitle|$cleanCategory|$cleanRef|$now")
 
-            val hash = AgreementHasher.computeSha256("$uid|$cleanTitle|$cleanCategory|$cleanRef|$cleanNotes")
-            val docRef = db.collection("users").document(uid).collection("vault").document()
-            path = docRef.path
-
-            val payload = mutableMapOf<String, Any>(
-                "userId" to uid,
-                "title" to cleanTitle,
-                "category" to cleanCategory,
-                "referenceCode" to cleanRef,
-                "sha256Hash" to hash,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
+        dao.insertVaultDocument(
+            LocalVaultDocEntity(
+                id = docId,
+                userId = LOCAL_USER_ID,
+                title = cleanTitle,
+                category = cleanCategory,
+                referenceCode = cleanRef,
+                notes = cleanNotes,
+                sha256Hash = hash,
+                createdAtMillis = now,
+                updatedAtMillis = now
             )
-            if (cleanNotes.isNotBlank()) {
-                payload["notes"] = cleanNotes
-            }
-            docRef.set(payload).await()
-            Result.success(docRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
-    }
-
-    fun observeAllAgreements(
-        userId: String,
-        userEmail: String,
-        userPhone: String = auth.currentUser?.phoneNumber.orEmpty()
-    ): Flow<List<Agreement>> {
-        val normalizedEmail = userEmail.trim().lowercase(Locale.US)
-        val normalizedPhone = userPhone.trim()
-        val flows = mutableListOf(observeByParticipantUid(userId))
-        if (normalizedEmail.isNotBlank()) {
-            flows.add(observeByParticipantEmail(userId, normalizedEmail))
-        }
-        if (normalizedPhone.isNotBlank()) {
-            flows.add(observeByParticipantPhone(userId, normalizedPhone))
-        }
-        return combine(flows) { lists ->
-            val merged = LinkedHashMap<String, Agreement>()
-            lists.forEach { list -> list.forEach { merged[it.id] = it } }
-            merged.values
-                .filter { !it.archived }
-                .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
-        }
-    }
-
-    private fun observeByParticipantUid(userId: String): Flow<List<Agreement>> = flow {
-        require(userId.isNotBlank()) { "User ID must not be blank" }
-        val path = "agreements"
-        emitAll(
-            db.collection(path)
-                .whereArrayContains("participantUids", userId)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        Agreement::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
         )
-    }
-
-    private fun observeByParticipantEmail(userId: String, normalizedEmail: String): Flow<List<Agreement>> = flow {
-        require(userId.isNotBlank() && normalizedEmail.isNotBlank()) {
-            "User ID and email must not be blank"
-        }
-        val path = "agreements"
-        emitAll(
-            db.collection(path)
-                .whereArrayContains("participantEmails", normalizedEmail)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        Agreement::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    private fun observeByParticipantPhone(userId: String, normalizedPhone: String): Flow<List<Agreement>> = flow {
-        require(userId.isNotBlank() && normalizedPhone.isNotBlank()) {
-            "User ID and phone must not be blank"
-        }
-        val path = "agreements"
-        emitAll(
-            db.collection(path)
-                .whereArrayContains("participantPhones", normalizedPhone)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        Agreement::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    fun observeAgreementById(userId: String, agreementId: String): Flow<Agreement?> = flow {
-        require(userId.isNotBlank() && agreementId.isNotBlank()) {
-            "User ID and agreement ID must not be blank"
-        }
-        val path = "agreements/$agreementId"
-        emitAll(
-            db.collection("agreements").document(agreementId)
-                .snapshots()
-                .map { snapshot ->
-                    if (!snapshot.exists()) null
-                    else snapshot.toObject(
-                        Agreement::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.GET, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    private fun selectSubcollectionQuery(
-        col: com.google.firebase.firestore.CollectionReference,
-        userId: String,
-        agreement: Agreement
-    ): com.google.firebase.firestore.Query {
-        val userEmail = auth.currentUser?.email?.trim()?.lowercase(Locale.US).orEmpty()
-        val userPhone = auth.currentUser?.phoneNumber?.trim().orEmpty()
-        return when {
-            userId in agreement.participantUids -> col.whereArrayContains("participantUids", userId)
-            userEmail.isNotBlank() && agreement.participantEmails.any { it.equals(userEmail, ignoreCase = true) } ->
-                col.whereArrayContains("participantEmails", userEmail)
-            userPhone.isNotBlank() && agreement.participantPhones.any { it == userPhone } ->
-                col.whereArrayContains("participantPhones", userPhone)
-            userEmail.isNotBlank() -> col.whereArrayContains("participantEmails", userEmail)
-            else -> col.whereArrayContains("participantUids", userId)
-        }
-    }
-
-    fun observeAgreementPayments(userId: String, agreement: Agreement): Flow<List<AgreementPayment>> = flow {
-        require(userId.isNotBlank() && agreement.id.isNotBlank())
-        val path = "agreements/${agreement.id}/payments"
-        val col = db.collection("agreements").document(agreement.id).collection("payments")
-        val query = selectSubcollectionQuery(col, userId, agreement)
-        emitAll(
-            query.snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        AgreementPayment::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAt ?: it.paidAt ?: Timestamp(0, 0) }
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    fun observeAgreementDisputes(userId: String, agreement: Agreement): Flow<List<AgreementDispute>> = flow {
-        require(userId.isNotBlank() && agreement.id.isNotBlank())
-        val path = "agreements/${agreement.id}/disputes"
-        val col = db.collection("agreements").document(agreement.id).collection("disputes")
-        val query = selectSubcollectionQuery(col, userId, agreement)
-        emitAll(
-            query.snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        AgreementDispute::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    fun observeAgreementAuditLogs(userId: String, agreement: Agreement): Flow<List<AuditLog>> = flow {
-        require(userId.isNotBlank() && agreement.id.isNotBlank())
-        val path = "agreements/${agreement.id}/audit"
-        val col = db.collection("agreements").document(agreement.id).collection("audit")
-        val query = selectSubcollectionQuery(col, userId, agreement)
-        emitAll(
-            query.snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        AuditLog::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    fun observeAgreementSignatures(userId: String, agreement: Agreement): Flow<List<AgreementSignature>> = flow {
-        require(userId.isNotBlank() && agreement.id.isNotBlank())
-        val path = "agreements/${agreement.id}/signatures"
-        val col = db.collection("agreements").document(agreement.id).collection("signatures")
-        val query = selectSubcollectionQuery(col, userId, agreement)
-        emitAll(
-            query.snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        AgreementSignature::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.signedAt ?: Timestamp(0, 0) }
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    fun observeAgreementAmendments(userId: String, agreement: Agreement): Flow<List<AgreementAmendment>> = flow {
-        require(userId.isNotBlank() && agreement.id.isNotBlank())
-        val path = "agreements/${agreement.id}/amendments"
-        val col = db.collection("agreements").document(agreement.id).collection("amendments")
-        val query = selectSubcollectionQuery(col, userId, agreement)
-        emitAll(
-            query.snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        AgreementAmendment::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    fun observeAgreementApprovals(userId: String, agreement: Agreement): Flow<List<OtpChallengeRecord>> = flow {
-        require(userId.isNotBlank() && agreement.id.isNotBlank())
-        val path = "agreements/${agreement.id}/approvals"
-        val col = db.collection("agreements").document(agreement.id).collection("approvals")
-        val query = selectSubcollectionQuery(col, userId, agreement)
-        emitAll(
-            query.snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        OtpChallengeRecord::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-                }
-                .catch { error ->
-                    unwrapAndLogFirestoreError(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
-    }
-
-    private fun formatSummaryAmount(amount: Double, currency: CurrencyCode): String {
-        if (currency == CurrencyCode.NONE || amount <= 0.0) return "بدون مقابل مالي"
-        val formatter = NumberFormat.getNumberInstance(Locale.US).apply {
-            maximumFractionDigits = 2
-            minimumFractionDigits = if (amount % 1.0 == 0.0) 0 else 2
-        }
-        return "${formatter.format(amount)} ${currency.symbol}"
-    }
-
-    private fun buildInvitationPayload(
-        agreementId: String,
-        agreementCode: String,
-        agreementTitle: String,
-        type: AgreementType,
-        amount: Double,
-        currency: CurrencyCode,
-        inviterUid: String,
-        inviterName: String,
-        inviteePhone: String,
-        inviteeEmail: String,
-        purpose: InvitationPurpose,
-        expiresAt: Timestamp
-    ): Map<String, Any> {
-        val last3 = inviteePhone.filter { it.isDigit() }.takeLast(3)
-        val summary = "${type.arabicLabel} • ${formatSummaryAmount(amount, currency)}".take(300)
-        return mapOf(
-            "agreementId" to agreementId,
-            "agreementCode" to agreementCode,
-            "agreementTitle" to agreementTitle,
-            "agreementSummary" to summary,
-            "inviterUid" to inviterUid,
-            "inviterName" to inviterName,
-            "inviteePhone" to inviteePhone,
-            "inviteePhoneLast3" to last3,
-            "inviteeEmail" to inviteeEmail,
-            "purpose" to purpose.name,
-            "expiresAt" to expiresAt,
-            "createdAt" to FieldValue.serverTimestamp()
-        )
+        docId
     }
 
     suspend fun createOrUpdateAgreement(
@@ -857,7 +299,7 @@ class AgreementRepository(
         amount: Double,
         currency: CurrencyCode,
         paymentMethod: PaymentMethodType,
-        agreementDate: String = "",
+        agreementDate: String,
         startDate: String,
         dueDate: String,
         rights: List<String>,
@@ -865,604 +307,458 @@ class AgreementRepository(
         specialTerms: List<String>,
         invitedParties: List<Party>,
         witnesses: List<Witness>,
-        attachments: List<AgreementAttachment> = emptyList(),
+        attachments: List<AgreementAttachment>,
         submitAsPending: Boolean
-    ): Result<String> {
-        var docPath = "agreements"
-        return try {
-            val actor = requireActorIdentity()
-            val uid = actor.uid
-            val ownerEmail = actor.email
-            val ownerPhone = actor.phone
-            val ownerName = actor.name
+    ): Result<String> = runCatching {
+        val profile = getActorProfile()
+        val cleanTitle = title.trim()
+        val cleanDesc = description.trim()
+        require(cleanTitle.length >= 3) { "عنوان الميثاق يجب أن يكون 3 أحرف على الأقل" }
+        require(cleanDesc.length >= 10) { "نص الاتفاق يجب أن يكون 10 أحرف على الأقل" }
+        require(amount.isFinite() && amount >= 0.0 && amount <= 10_000_000_000.0) { "قيمة المبلغ خارج النطاق المسموح" }
+        require(invitedParties.isNotEmpty()) { "يجب وجود طرف أول على الأقل في الميثاق" }
 
-            require(ownerEmail.isNotBlank() || ownerPhone.isNotBlank()) {
-                "يتطلب إنشاء الميثاق حساباً موثّقاً بالبريد الإلكتروني أو برقم الهاتف."
+        if (existingAgreement != null) {
+            require(
+                existingAgreement.statusEnum == AgreementStatus.DRAFT ||
+                    existingAgreement.statusEnum == AgreementStatus.NEEDS_EDIT
+            ) {
+                "لا يمكن تعديل ميثاق معتمد أو قيد المراجعة النهائية"
             }
+        }
 
-            val cleanTitle = title.trim()
-            val cleanDesc = description.trim()
-            val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-            val cleanAgreementDate = agreementDate.trim().ifBlank {
-                existingAgreement?.agreementDate?.takeIf { it.isNotBlank() } ?: todayStr
-            }.take(40)
-            val cleanStartDate = startDate.trim().take(40)
-            val cleanDueDate = dueDate.trim().take(40)
-            val cleanRights = rights.map { it.trim() }.filter { it.isNotEmpty() }.take(20)
-            val cleanObligations = obligations.map { it.trim() }.filter { it.isNotEmpty() }.take(20)
-            val cleanSpecialTerms = specialTerms.map { it.trim() }.filter { it.isNotEmpty() }.take(20)
-            val cleanAttachments = attachments.take(10)
+        val now = System.currentTimeMillis()
+        val agreementId = existingAgreement?.id?.takeIf { it.isNotBlank() } ?: AgreementHasher.generateToken("ag")
+        val agreementCode = existingAgreement?.agreementCode?.takeIf { it.isNotBlank() }
+            ?: AgreementHasher.generateAgreementCode()
 
-            require(cleanTitle.length in 3..160) {
-                "عنوان الميثاق يجب أن يكون بين 3 و 160 حرفاً."
-            }
-            require(cleanDesc.length in 10..5000) {
-                "وصف الميثاق وبنوده الأساسية يجب أن يكون بين 10 و 5000 حرف."
-            }
-            require(amount in 0.0..1_000_000_000.0) {
-                "المبلغ المالي خارج النطاق المسموح."
-            }
+        val ownerName = invitedParties.firstOrNull()?.name?.trim()?.ifBlank { null }
+            ?: profile.fullName.ifBlank { DEFAULT_LOCAL_NAME }
+        val ownerPhone = invitedParties.firstOrNull()?.phone?.trim()?.ifBlank { null }
+            ?: profile.phone
 
-            val emailRegex = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
-            val phoneRegex = Regex("^\\+?[0-9]{7,15}$")
-
-            val sanitizedParties = invitedParties.map { p ->
-                p.copy(
-                    name = p.name.trim().take(120),
-                    email = p.email.trim().lowercase(Locale.US).take(150),
-                    phone = p.phone.trim().take(30),
-                    role = p.role.trim().ifBlank { "طرف مشارك" }.take(60)
-                )
-            }.filter { it.name.isNotBlank() && (it.email.isNotBlank() || it.phone.isNotBlank()) }
-
-            require(sanitizedParties.isNotEmpty()) {
-                "يجب إضافة طرف آخر واحد على الأقل مع رقم الهاتف أو البريد الإلكتروني."
-            }
-            sanitizedParties.forEach { p ->
-                if (p.email.isNotBlank()) {
-                    require(p.email.matches(emailRegex)) {
-                        "صيغة البريد الإلكتروني للطرف (${p.name}) غير صحيحة."
-                    }
-                }
-                if (p.phone.isNotBlank()) {
-                    require(p.phone.matches(phoneRegex)) {
-                        "صيغة رقم الهاتف للطرف (${p.name}) غير صحيحة."
-                    }
-                }
-            }
-
-            val sanitizedWitnesses = witnesses.map { w ->
-                w.copy(
-                    name = w.name.trim().take(120),
-                    email = w.email.trim().lowercase(Locale.US).take(150),
-                    phone = w.phone.trim().take(30),
-                    nationalId = w.nationalId?.trim()?.takeIf { it.isNotBlank() }?.take(30),
-                    approvedAtMillis = null
-                )
-            }.filter { it.name.isNotBlank() && (it.email.isNotBlank() || it.phone.isNotBlank()) }.take(4)
-
-            sanitizedWitnesses.forEach { w ->
-                if (w.email.isNotBlank()) {
-                    require(w.email.matches(emailRegex)) {
-                        "صيغة البريد الإلكتروني للشاهد (${w.name}) غير صحيحة."
-                    }
-                }
-                if (w.phone.isNotBlank()) {
-                    require(w.phone.matches(phoneRegex)) {
-                        "صيغة رقم الهاتف للشاهد (${w.name}) غير صحيحة."
-                    }
-                }
-            }
-
-            val submittedOwnerIndex = sanitizedParties.indexOfFirst { p ->
-                p.uid == uid ||
-                    (ownerEmail.isNotBlank() && p.email.equals(ownerEmail, ignoreCase = true)) ||
-                    (ownerPhone.isNotBlank() && isMatchingPhone(p.phone, ownerPhone))
-            }.let { idx -> if (idx >= 0) idx else 0 }
-
-            val submittedOwner = sanitizedParties.getOrNull(submittedOwnerIndex)
-            val resolvedOwnerPhone = submittedOwner?.phone?.takeIf { it.isNotBlank() } ?: ownerPhone
-            val resolvedOwnerEmail = ownerEmail.ifBlank { submittedOwner?.email.orEmpty() }
-            val ownerParty = Party(
-                uid = uid,
-                name = submittedOwner?.name?.takeIf { it.isNotBlank() } ?: ownerName,
-                email = resolvedOwnerEmail,
-                phone = resolvedOwnerPhone,
-                role = submittedOwner?.role?.takeIf { it.isNotBlank() } ?: "الطرف الأول (المُنشئ)",
-                verifiedPhone = resolvedOwnerPhone.isNotBlank(),
-                biometricVerified = submittedOwner?.biometricVerified ?: false,
-                credentialId = submittedOwner?.credentialId,
-                signatureHash = submittedOwner?.signatureHash,
-                approved = false
+        val normalizedParties = invitedParties.mapIndexed { idx, p ->
+            val fpToken = p.signatureHash?.takeIf { it.isNotBlank() } ?: p.credentialId?.takeIf { it.isNotBlank() }
+            val hasSection4Fp = fpToken != null
+            Party(
+                uid = p.uid?.takeIf { it.isNotBlank() } ?: if (idx == 0) LOCAL_USER_ID else null,
+                name = p.name.trim(),
+                email = "",
+                phone = p.phone.trim(),
+                role = p.role.trim().ifBlank { if (idx == 0) "الطرف الأول" else "الطرف الثاني" },
+                verifiedPhone = p.verifiedPhone,
+                biometricVerified = p.biometricVerified,
+                approved = p.approved || hasSection4Fp,
+                credentialId = p.credentialId?.takeIf { it.isNotBlank() } ?: fpToken,
+                signedAtMillis = p.signedAtMillis ?: if (hasSection4Fp) now else null,
+                verificationMethod = p.verificationMethod?.takeIf { it.isNotBlank() }
+                    ?: if (hasSection4Fp) "SECTION4_BIOMETRIC" else null,
+                signatureHash = p.signatureHash?.takeIf { it.isNotBlank() } ?: fpToken
             )
-            val otherParties = sanitizedParties.filterIndexed { idx, p ->
-                idx != submittedOwnerIndex &&
-                    p.uid != uid &&
-                    !(ownerEmail.isNotBlank() && p.email.equals(ownerEmail, ignoreCase = true)) &&
-                    !(resolvedOwnerPhone.isNotBlank() && isMatchingPhone(p.phone, resolvedOwnerPhone))
-            }.map { it.copy(approved = false) }
-            val allParties = (listOf(ownerParty) + otherParties).take(6)
+        }
 
-            val participantEmails = (
-                listOf(ownerEmail) +
-                    allParties.map { it.email } +
-                    sanitizedWitnesses.map { it.email }
-                ).map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }.distinct().take(10)
-
-            val participantPhones = (
-                listOf(ownerPhone) +
-                    allParties.map { it.phone } +
-                    sanitizedWitnesses.map { it.phone }
-                ).map { it.trim() }.filter { it.isNotBlank() }.distinct().take(10)
-
-            val agreementCode = existingAgreement?.agreementCode
-                ?.takeIf { it.isNotBlank() }
-                ?: AgreementHasher.generateAgreementCode()
-
-            val targetStatus = if (submitAsPending) AgreementStatus.PENDING else AgreementStatus.DRAFT
-            val contentHash = AgreementHasher.computeContentHash(
-                agreementCode = agreementCode,
-                title = cleanTitle,
-                type = type.name,
-                description = cleanDesc,
-                amount = amount,
-                currency = currency.name,
-                paymentMethod = paymentMethod.name,
-                startDate = cleanStartDate,
-                dueDate = cleanDueDate,
-                rights = cleanRights,
-                obligations = cleanObligations,
-                specialTerms = cleanSpecialTerms,
-                ownerId = uid,
-                participantEmails = participantEmails
+        val normalizedWitnesses = witnesses.map { w ->
+            val fpToken = w.signatureHash?.takeIf { it.isNotBlank() } ?: w.credentialId?.takeIf { it.isNotBlank() }
+            val hasSection4Fp = fpToken != null
+            Witness(
+                uid = w.uid,
+                name = w.name.trim(),
+                email = "",
+                phone = w.phone.trim(),
+                nationalId = w.nationalId?.trim()?.takeIf { it.isNotBlank() },
+                approvedAtMillis = w.approvedAtMillis ?: if (hasSection4Fp) now else null,
+                verifiedPhone = w.verifiedPhone,
+                biometricVerified = w.biometricVerified,
+                credentialId = w.credentialId?.takeIf { it.isNotBlank() } ?: fpToken,
+                verificationMethod = w.verificationMethod?.takeIf { it.isNotBlank() }
+                    ?: if (hasSection4Fp) "SECTION4_BIOMETRIC" else null,
+                signatureHash = w.signatureHash?.takeIf { it.isNotBlank() } ?: fpToken
             )
+        }
 
-            val batch = db.batch()
-            val resultId: String
+        val cleanRights = rights.map { it.trim() }.filter { it.isNotEmpty() }.take(30)
+        val cleanObligations = obligations.map { it.trim() }.filter { it.isNotEmpty() }.take(30)
+        val cleanSpecialTerms = specialTerms.map { it.trim() }.filter { it.isNotEmpty() }.take(30)
+        val cleanAttachments = attachments.take(10)
 
-            if (existingAgreement == null) {
-                val agreementRef = db.collection("agreements").document()
-                docPath = agreementRef.path
-                resultId = agreementRef.id
-                val version = AgreementVersion(
-                    versionId = "v1",
-                    hash = contentHash,
-                    createdAtMillis = System.currentTimeMillis(),
-                    approvedBy = emptyList()
-                )
+        val participantUids = (
+            listOf(LOCAL_USER_ID) +
+                normalizedParties.mapNotNull { it.uid } +
+                normalizedWitnesses.mapNotNull { it.uid }
+            ).distinct()
+        val participantPhones = (
+            listOf(ownerPhone).filter { it.isNotBlank() } +
+                normalizedParties.map { it.phone }.filter { it.isNotBlank() } +
+                normalizedWitnesses.map { it.phone }.filter { it.isNotBlank() }
+            ).distinct()
 
-                val agreementPayload = mapOf(
-                    "ownerId" to uid,
-                    "ownerName" to ownerName,
-                    "ownerEmail" to ownerEmail,
-                    "ownerPhone" to ownerPhone,
-                    "agreementCode" to agreementCode,
-                    "title" to cleanTitle,
-                    "type" to type.name,
-                    "description" to cleanDesc,
-                    "status" to targetStatus.name,
-                    "currency" to currency.name,
-                    "amount" to amount,
-                    "paidTotal" to 0.0,
-                    "agreementDate" to cleanAgreementDate,
-                    "startDate" to cleanStartDate,
-                    "dueDate" to cleanDueDate,
-                    "paymentMethod" to paymentMethod.name,
-                    "rights" to cleanRights,
-                    "obligations" to cleanObligations,
-                    "specialTerms" to cleanSpecialTerms,
-                    "parties" to allParties.map { it.toMap() },
-                    "witnesses" to sanitizedWitnesses.map { it.toMap() },
-                    "attachments" to cleanAttachments.map { it.toMap() },
-                    "participantUids" to listOf(uid),
-                    "participantEmails" to participantEmails,
-                    "participantPhones" to participantPhones,
-                    "currentVersionId" to "v1",
-                    "versions" to listOf(version.toMap()),
-                    "contentHash" to contentHash,
-                    "archived" to false,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                batch.set(agreementRef, agreementPayload)
+        val nextVersionNumber = (existingAgreement?.versions?.size ?: 0) + 1
+        val versionId = "v$nextVersionNumber"
+        val contentHash = AgreementHasher.computeContentHash(
+            agreementCode = agreementCode,
+            title = cleanTitle,
+            type = type.name,
+            description = cleanDesc,
+            amount = amount,
+            currency = currency.name,
+            paymentMethod = paymentMethod.name,
+            startDate = startDate.trim(),
+            dueDate = dueDate.trim(),
+            rights = cleanRights,
+            obligations = cleanObligations,
+            specialTerms = cleanSpecialTerms,
+            ownerId = LOCAL_USER_ID,
+            participantEmails = emptyList()
+        )
 
-                val auditRef = agreementRef.collection("audit").document()
-                batch.set(
-                    auditRef,
-                    mapOf(
-                        "agreementId" to resultId,
-                        "action" to if (submitAsPending) "CREATED_AND_SENT" else "DRAFT_CREATED",
-                        "actorUid" to uid,
-                        "actorName" to ownerName,
-                        "note" to if (submitAsPending) {
-                            "تمت صياغة الميثاق وإرسال الدعوات للأطراف للاعتماد."
-                        } else {
-                            "تم حفظ الميثاق كمسودة أولية."
-                        },
-                        "snapshotHash" to contentHash,
-                        "participantUids" to listOf(uid),
-                        "participantEmails" to participantEmails,
-                        "participantPhones" to participantPhones,
-                        "createdAt" to FieldValue.serverTimestamp()
+        val updatedVersions = (existingAgreement?.versions.orEmpty()) + AgreementVersion(
+            versionId = versionId,
+            hash = contentHash,
+            createdAtMillis = now,
+            approvedBy = emptyList()
+        )
+
+        val targetStatus = if (submitAsPending) AgreementStatus.PENDING else AgreementStatus.DRAFT
+        val updatedAgreement = Agreement(
+            id = agreementId,
+            ownerId = LOCAL_USER_ID,
+            ownerName = ownerName,
+            ownerEmail = "",
+            ownerPhone = ownerPhone,
+            agreementCode = agreementCode,
+            title = cleanTitle,
+            type = type.name,
+            description = cleanDesc,
+            status = targetStatus.name,
+            currency = currency.name,
+            amount = amount,
+            paidTotal = existingAgreement?.paidTotal ?: 0.0,
+            agreementDate = agreementDate.trim(),
+            startDate = startDate.trim(),
+            dueDate = dueDate.trim(),
+            paymentMethod = paymentMethod.name,
+            rights = cleanRights,
+            obligations = cleanObligations,
+            specialTerms = cleanSpecialTerms,
+            parties = normalizedParties,
+            witnesses = normalizedWitnesses,
+            attachments = cleanAttachments,
+            participantUids = participantUids,
+            participantEmails = emptyList(),
+            participantPhones = participantPhones,
+            currentVersionId = versionId,
+            versions = updatedVersions,
+            contentHash = contentHash,
+            approvedHash = "",
+            approvedSnapshot = null,
+            lastAppliedAmendmentId = existingAgreement?.lastAppliedAmendmentId,
+            editRequestNote = null,
+            archived = false,
+            lockedAt = null,
+            createdAt = existingAgreement?.createdAt ?: Timestamp.fromMillis(now),
+            updatedAt = Timestamp.fromMillis(now)
+        )
+
+        runInTransaction {
+            dao.upsertAgreement(updatedAgreement.toEntity())
+
+            val deviceHash = AgreementHasher.computeSha256("${Build.MODEL}|${Build.BRAND}")
+            val uaHash = AgreementHasher.computeSha256("Android-${Build.VERSION.SDK_INT}")
+            var capturedSignaturesCount = 0
+
+            normalizedParties.forEachIndexed { idx, party ->
+                val token = party.signatureHash?.takeIf { it.isNotBlank() } ?: party.credentialId?.takeIf { it.isNotBlank() }
+                if (token != null) {
+                    capturedSignaturesCount++
+                    dao.upsertSignature(
+                        LocalSignatureEntity(
+                            id = "${agreementId}_party_${idx}_$versionId",
+                            agreementId = agreementId,
+                            userId = party.uid ?: LOCAL_USER_ID,
+                            signerName = party.name.ifBlank { "الطرف ${idx + 1}" },
+                            role = party.role.ifBlank { "PARTY" },
+                            versionId = versionId,
+                            versionHash = contentHash,
+                            phoneVerified = party.verifiedPhone,
+                            biometricVerified = party.biometricVerified,
+                            credentialId = token,
+                            verificationMethod = party.verificationMethod ?: "SECTION4_BIOMETRIC",
+                            ipHash = deviceHash,
+                            uaHash = uaHash,
+                            signedAtMillis = party.signedAtMillis ?: now
+                        )
                     )
-                )
-            } else {
-                require(existingAgreement.ownerId == uid) {
-                    "فقط منشئ الميثاق يمكنه تعديل المسودة أو الاستجابة لطلب التعديل."
                 }
-                require(
-                    existingAgreement.statusEnum == AgreementStatus.DRAFT ||
-                        existingAgreement.statusEnum == AgreementStatus.NEEDS_EDIT
-                ) {
-                    "لا يمكن تعديل الميثاق بعد اعتماده أو إغلاقه."
-                }
-
-                val agreementRef = db.collection("agreements").document(existingAgreement.id)
-                docPath = agreementRef.path
-                resultId = existingAgreement.id
-                val nextVersionNum = existingAgreement.versions.size + 1
-                val nextVersionId = "v$nextVersionNum"
-                val newVersion = AgreementVersion(
-                    versionId = nextVersionId,
-                    hash = contentHash,
-                    createdAtMillis = System.currentTimeMillis(),
-                    approvedBy = listOf(uid)
-                )
-                val updatedVersions = (existingAgreement.versions + newVersion).takeLast(20)
-                val updatedUids = (existingAgreement.participantUids + uid).distinct()
-
-                val updatePayload = mapOf(
-                    "title" to cleanTitle,
-                    "type" to type.name,
-                    "description" to cleanDesc,
-                    "status" to targetStatus.name,
-                    "currency" to currency.name,
-                    "amount" to amount,
-                    "agreementDate" to cleanAgreementDate,
-                    "startDate" to cleanStartDate,
-                    "dueDate" to cleanDueDate,
-                    "paymentMethod" to paymentMethod.name,
-                    "rights" to cleanRights,
-                    "obligations" to cleanObligations,
-                    "specialTerms" to cleanSpecialTerms,
-                    "parties" to allParties.map { it.toMap() },
-                    "witnesses" to sanitizedWitnesses.map { it.toMap() },
-                    "attachments" to cleanAttachments.map { it.toMap() },
-                    "participantUids" to updatedUids,
-                    "participantEmails" to participantEmails,
-                    "participantPhones" to participantPhones,
-                    "currentVersionId" to nextVersionId,
-                    "versions" to updatedVersions.map { it.toMap() },
-                    "contentHash" to contentHash,
-                    "editRequestNote" to "",
-                    "archived" to false,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                batch.update(agreementRef, updatePayload)
-
-                val auditRef = agreementRef.collection("audit").document()
-                batch.set(
-                    auditRef,
-                    mapOf(
-                        "agreementId" to resultId,
-                        "action" to if (submitAsPending) "UPDATED_AND_RESENT" else "DRAFT_UPDATED",
-                        "actorUid" to uid,
-                        "actorName" to ownerName,
-                        "note" to "تم تحديث بنود الميثاق (الإصدار $nextVersionId).",
-                        "snapshotHash" to contentHash,
-                        "participantUids" to updatedUids,
-                        "participantEmails" to participantEmails,
-                        "participantPhones" to participantPhones,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                )
             }
+
+            normalizedWitnesses.forEachIndexed { idx, witness ->
+                val token = witness.signatureHash?.takeIf { it.isNotBlank() } ?: witness.credentialId?.takeIf { it.isNotBlank() }
+                if (token != null) {
+                    capturedSignaturesCount++
+                    dao.upsertSignature(
+                        LocalSignatureEntity(
+                            id = "${agreementId}_witness_${idx}_$versionId",
+                            agreementId = agreementId,
+                            userId = witness.uid ?: LOCAL_USER_ID,
+                            signerName = witness.name.ifBlank { "شاهد ${idx + 1}" },
+                            role = "شاهد",
+                            versionId = versionId,
+                            versionHash = contentHash,
+                            phoneVerified = witness.verifiedPhone,
+                            biometricVerified = witness.biometricVerified,
+                            credentialId = token,
+                            verificationMethod = witness.verificationMethod ?: "SECTION4_BIOMETRIC",
+                            ipHash = deviceHash,
+                            uaHash = uaHash,
+                            signedAtMillis = witness.approvedAtMillis ?: now
+                        )
+                    )
+                }
+            }
+
+            insertAuditLogEntry(
+                agreementId = agreementId,
+                action = when {
+                    existingAgreement == null && submitAsPending -> "إنشاء وإصدار ميثاق جديد"
+                    existingAgreement == null -> "إنشاء مسودة ميثاق جديدة"
+                    submitAsPending -> "إصدار الميثاق للاعتماد ($versionId)"
+                    else -> "تحديث مسودة الميثاق ($versionId)"
+                },
+                actorName = ownerName,
+                note = buildString {
+                    append("بصمة المحتوى: ${contentHash.take(16)}…")
+                    if (capturedSignaturesCount > 0) {
+                        append(" • بصمات محفوظة: $capturedSignaturesCount")
+                    }
+                },
+                snapshotHash = contentHash,
+                metadata = mapOf(
+                    "versionId" to versionId,
+                    "status" to targetStatus.name,
+                    "capturedSignatures" to capturedSignaturesCount
+                )
+            )
 
             if (submitAsPending) {
-                val expiresAt = Timestamp(Date(System.currentTimeMillis() + 7L * 86_400_000L))
-                otherParties.forEach { party ->
-                    val token = AgreementHasher.generateStrongInviteToken("inv")
-                    batch.set(
-                        db.collection("invitations").document(token),
-                        buildInvitationPayload(
-                            agreementId = resultId,
-                            agreementCode = agreementCode,
-                            agreementTitle = cleanTitle,
-                            type = type,
-                            amount = amount,
-                            currency = currency,
-                            inviterUid = uid,
-                            inviterName = ownerName,
-                            inviteePhone = party.phone,
-                            inviteeEmail = party.email,
-                            purpose = InvitationPurpose.PARTY,
-                            expiresAt = expiresAt
-                        )
-                    )
-                }
-                sanitizedWitnesses.forEach { witness ->
-                    val token = AgreementHasher.generateStrongInviteToken("wit")
-                    batch.set(
-                        db.collection("invitations").document(token),
-                        buildInvitationPayload(
-                            agreementId = resultId,
-                            agreementCode = agreementCode,
-                            agreementTitle = cleanTitle,
-                            type = type,
-                            amount = amount,
-                            currency = currency,
-                            inviterUid = uid,
-                            inviterName = ownerName,
-                            inviteePhone = witness.phone,
-                            inviteeEmail = witness.email,
-                            purpose = InvitationPurpose.WITNESS,
-                            expiresAt = expiresAt
-                        )
-                    )
-                }
+                createLocalInvitationsForAgreement(updatedAgreement, ownerName)
             }
-
-            batch.commit().await()
-            Result.success(resultId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath)
-            Result.failure(e)
         }
+
+        agreementId
     }
 
-    suspend fun sendAgreementInvitations(agreement: Agreement): Result<Int> {
-        val docPath = "agreements/${agreement.id}"
-        return try {
-            val actor = requireActorIdentity()
-            val uid = actor.uid
-            require(agreement.ownerId == uid) {
-                "فقط منشئ الميثاق يمكنه إرسال الدعوات."
-            }
-            require(
-                agreement.statusEnum == AgreementStatus.DRAFT ||
-                    agreement.statusEnum == AgreementStatus.NEEDS_EDIT ||
-                    agreement.statusEnum == AgreementStatus.PENDING
-            ) {
-                "لا يمكن إرسال دعوات لميثاق في حالته الحالية."
-            }
+    private suspend fun createLocalInvitationsForAgreement(agreement: Agreement, inviterName: String): Int {
+        val now = System.currentTimeMillis()
+        val expiresAt = now + 7L * 24L * 60L * 60L * 1000L
+        var count = 0
 
-            val nonOwnerParties = agreement.parties.filterNot {
-                it.uid == uid ||
-                    (actor.email.isNotBlank() && it.email.equals(actor.email, ignoreCase = true)) ||
-                    (actor.phone.isNotBlank() && isMatchingPhone(it.phone, actor.phone))
-            }
-            require(nonOwnerParties.isNotEmpty() || agreement.witnesses.isNotEmpty()) {
-                "لا يوجد أطراف أو شهود مدعوون لإرسال رابط الدعوة لهم."
-            }
-
-            val agreementRef = db.collection("agreements").document(agreement.id)
-            val batch = db.batch()
-            if (agreement.statusEnum == AgreementStatus.DRAFT || agreement.statusEnum == AgreementStatus.NEEDS_EDIT) {
-                batch.update(
-                    agreementRef,
-                    mapOf(
-                        "status" to AgreementStatus.PENDING.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
+        agreement.parties.drop(1).forEach { party ->
+            if (party.phone.isNotBlank() || party.name.isNotBlank()) {
+                val token = AgreementHasher.generateStrongInviteToken("inv")
+                val cleanPhone = party.phone.trim()
+                dao.upsertInvitation(
+                    LocalInvitationEntity(
+                        id = token,
+                        agreementId = agreement.id,
+                        agreementCode = agreement.agreementCode,
+                        agreementTitle = agreement.title,
+                        agreementSummary = agreement.description.take(140),
+                        inviterUid = LOCAL_USER_ID,
+                        inviterName = inviterName,
+                        inviteePhone = cleanPhone,
+                        inviteePhoneLast3 = if (cleanPhone.length >= 3) cleanPhone.takeLast(3) else "",
+                        purpose = InvitationPurpose.PARTY.name,
+                        expiresAtMillis = expiresAt,
+                        usedAtMillis = null,
+                        createdAtMillis = now
                     )
                 )
+                count++
             }
+        }
 
-            val expiresAt = Timestamp(Date(System.currentTimeMillis() + 7L * 86_400_000L))
-            var count = 0
-            nonOwnerParties.forEach { party ->
-                if (party.email.isNotBlank() || party.phone.isNotBlank()) {
-                    val token = AgreementHasher.generateStrongInviteToken("inv")
-                    batch.set(
-                        db.collection("invitations").document(token),
-                        buildInvitationPayload(
-                            agreementId = agreement.id,
-                            agreementCode = agreement.agreementCode,
-                            agreementTitle = agreement.title,
-                            type = agreement.typeEnum,
-                            amount = agreement.amount,
-                            currency = agreement.currencyEnum,
-                            inviterUid = uid,
-                            inviterName = agreement.ownerName.ifBlank { actor.name },
-                            inviteePhone = party.phone,
-                            inviteeEmail = party.email,
-                            purpose = InvitationPurpose.PARTY,
-                            expiresAt = expiresAt
-                        )
+        agreement.witnesses.forEach { witness ->
+            if (witness.phone.isNotBlank() || witness.name.isNotBlank()) {
+                val token = AgreementHasher.generateStrongInviteToken("inv")
+                val cleanPhone = witness.phone.trim()
+                dao.upsertInvitation(
+                    LocalInvitationEntity(
+                        id = token,
+                        agreementId = agreement.id,
+                        agreementCode = agreement.agreementCode,
+                        agreementTitle = agreement.title,
+                        agreementSummary = agreement.description.take(140),
+                        inviterUid = LOCAL_USER_ID,
+                        inviterName = inviterName,
+                        inviteePhone = cleanPhone,
+                        inviteePhoneLast3 = if (cleanPhone.length >= 3) cleanPhone.takeLast(3) else "",
+                        purpose = InvitationPurpose.WITNESS.name,
+                        expiresAtMillis = expiresAt,
+                        usedAtMillis = null,
+                        createdAtMillis = now
                     )
-                    count++
-                }
-            }
-            agreement.witnesses.forEach { witness ->
-                if (witness.email.isNotBlank() || witness.phone.isNotBlank()) {
-                    val token = AgreementHasher.generateStrongInviteToken("wit")
-                    batch.set(
-                        db.collection("invitations").document(token),
-                        buildInvitationPayload(
-                            agreementId = agreement.id,
-                            agreementCode = agreement.agreementCode,
-                            agreementTitle = agreement.title,
-                            type = agreement.typeEnum,
-                            amount = agreement.amount,
-                            currency = agreement.currencyEnum,
-                            inviterUid = uid,
-                            inviterName = agreement.ownerName.ifBlank { actor.name },
-                            inviteePhone = witness.phone,
-                            inviteeEmail = witness.email,
-                            purpose = InvitationPurpose.WITNESS,
-                            expiresAt = expiresAt
-                        )
-                    )
-                    count++
-                }
-            }
-
-            val auditRef = agreementRef.collection("audit").document()
-            batch.set(
-                auditRef,
-                mapOf(
-                    "agreementId" to agreement.id,
-                    "action" to "INVITATIONS_SENT",
-                    "actorUid" to uid,
-                    "actorName" to actor.name,
-                    "note" to "تم إصدار $count رابط دعوة صالحة لمدة 7 أيام للأطراف والشهود.",
-                    "snapshotHash" to agreement.contentHash,
-                    "participantUids" to agreement.participantUids,
-                    "participantEmails" to agreement.participantEmails,
-                    "participantPhones" to agreement.participantPhones,
-                    "createdAt" to FieldValue.serverTimestamp()
                 )
-            )
-            batch.commit().await()
-            Result.success(count)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath)
-            Result.failure(e)
+                count++
+            }
         }
+        return count
     }
 
-    suspend fun archiveAgreement(agreement: Agreement): Result<Unit> {
-        val docPath = "agreements/${agreement.id}"
-        return try {
-            val actor = requireActorIdentity()
-            require(agreement.ownerId == actor.uid) {
-                "فقط منشئ الميثاق يمكنه أرشفة المسودة."
-            }
-            require(
-                agreement.statusEnum == AgreementStatus.DRAFT ||
-                    agreement.statusEnum == AgreementStatus.NEEDS_EDIT
-            ) {
-                "لا يمكن حذف أو أرشفة الميثاق بعد إرساله أو اعتماده؛ يتيح النظام أرشفة المسودات فقط."
-            }
-
-            val agreementRef = db.collection("agreements").document(agreement.id)
-            val auditRef = agreementRef.collection("audit").document()
-            val batch = db.batch()
-            batch.update(
-                agreementRef,
-                mapOf(
-                    "status" to AgreementStatus.DRAFT.name,
-                    "archived" to true,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.set(
-                auditRef,
-                mapOf(
-                    "agreementId" to agreement.id,
-                    "action" to "LOGICAL_ARCHIVE",
-                    "actorUid" to actor.uid,
-                    "actorName" to actor.name,
-                    "note" to "تم حذف الميثاق منطقياً (أرشفة) من القائمة مع بقاء السجل التدقيقي محفوظاً.",
-                    "snapshotHash" to agreement.contentHash,
-                    "participantUids" to agreement.participantUids,
-                    "participantEmails" to agreement.participantEmails,
-                    "participantPhones" to agreement.participantPhones,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+    suspend fun sendAgreementInvitations(agreement: Agreement): Result<Int> = runCatching {
+        val profile = getActorProfile()
+        val latest = dao.getAgreementById(agreement.id)?.toDomain() ?: agreement
+        val count = createLocalInvitationsForAgreement(latest, profile.fullName)
+        insertAuditLogEntry(
+            agreementId = latest.id,
+            action = "إصدار روابط مشاركة ودعوة للميثاق",
+            actorName = profile.fullName,
+            note = "عدد الروابط المُصدرة: $count",
+            snapshotHash = latest.contentHash
+        )
+        count
     }
 
-    suspend fun getPublicInvitation(token: String): PublicInvitationLookup {
-        val cleanToken = token.trim()
-        if (cleanToken.length < 20 || !cleanToken.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) {
-            return PublicInvitationLookup.InvalidToken
+    suspend fun archiveAgreement(agreement: Agreement): Result<Unit> = runCatching {
+        val profile = getActorProfile()
+        val entity = dao.getAgreementById(agreement.id)
+            ?: throw IllegalStateException("الميثاق غير موجود")
+        val domain = entity.toDomain()
+        require(
+            domain.statusEnum == AgreementStatus.DRAFT ||
+                domain.statusEnum == AgreementStatus.NEEDS_EDIT
+        ) {
+            "يمكن أرشفة المسودات فقط قبل الاعتماد النهائي"
         }
-        return try {
-            val snap = db.collection("invitations").document(cleanToken).get().await()
-            if (!snap.exists()) {
-                PublicInvitationLookup.NotFound
-            } else {
-                val inv = snap.toObject(
-                    Invitation::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                ) ?: return PublicInvitationLookup.NotFound
-                when {
-                    inv.usedAt != null -> PublicInvitationLookup.AlreadyUsed(inv)
-                    inv.expiresAt != null && inv.expiresAt.toDate().before(Date()) ->
-                        PublicInvitationLookup.Expired(inv)
-                    else -> PublicInvitationLookup.Valid(inv)
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            PublicInvitationLookup.Error(toArabicErrorMessage(e))
-        }
+        val now = System.currentTimeMillis()
+        dao.upsertAgreement(entity.copy(archived = true, updatedAtMillis = now))
+        insertAuditLogEntry(
+            agreementId = domain.id,
+            action = "أرشفة المسودة",
+            actorName = profile.fullName,
+            snapshotHash = domain.contentHash
+        )
     }
-
-    suspend fun claimInvitation(token: String): Result<String> {
-        val cleanToken = token.trim()
-        val path = "invitations/$cleanToken"
-        return try {
-            val actor = requireActorIdentity()
-            require(cleanToken.length >= 20) { "رمز الدعوة غير صالح." }
-            val ref = db.collection("invitations").document(cleanToken)
-            val snap = ref.get().await()
-            if (!snap.exists()) {
-                return Result.failure(IllegalArgumentException("لم يتم العثور على هذه الدعوة."))
-            }
-            val inv = snap.toObject(
-                Invitation::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ) ?: return Result.failure(IllegalArgumentException("تعذّر قراءة بيانات الدعوة."))
-
-            if (inv.usedAt != null) {
-                return Result.success(inv.agreementId)
-            }
-            if (inv.expiresAt != null && inv.expiresAt.toDate().before(Date())) {
-                return Result.failure(IllegalStateException("انتهت صلاحية رابط الدعوة."))
-            }
-
-            val tokenEmail = auth.currentUser?.email?.trim()?.lowercase(Locale.US).orEmpty()
-            val tokenPhone = auth.currentUser?.phoneNumber?.trim().orEmpty()
-            val emailMatches = tokenEmail.isNotBlank() &&
-                inv.inviteeEmail.isNotBlank() &&
-                inv.inviteeEmail.equals(tokenEmail, ignoreCase = true)
-            val tokenPhoneMatches = tokenPhone.isNotBlank() &&
-                inv.inviteePhone.isNotBlank() &&
-                isMatchingPhone(inv.inviteePhone, tokenPhone)
-
-            if (emailMatches || tokenPhoneMatches) {
-                ref.update("usedAt", FieldValue.serverTimestamp()).await()
-            }
-            Result.success(inv.agreementId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun saveUserCredentialId(credentialId: String): Result<Unit> =
-        workflows.saveUserCredentialId(credentialId)
 
     suspend fun sendVerificationOtp(
-        appContext: Context,
+        context: Context,
         agreement: Agreement,
         targetIdentifier: String
-    ): Result<OtpChallengeIssued> =
-        workflows.sendVerificationOtp(appContext, agreement, targetIdentifier)
+    ): Result<OtpChallengeIssued> = runCatching {
+        val now = System.currentTimeMillis()
+        val code = AgreementHasher.generateNumericOtp(6)
+        val salt = AgreementHasher.generateSalt()
+        val challengeId = AgreementHasher.generateToken("otp")
+        val target = targetIdentifier.trim().ifBlank { agreement.ownerPhone.ifBlank { "التحقق المحلي" } }
+        val otpHash = AgreementHasher.hashOtpChallenge(
+            agreementId = agreement.id,
+            targetUid = LOCAL_USER_ID,
+            otp = code,
+            salt = salt
+        )
+        val expiresAt = now + 5L * 60L * 1000L
+
+        dao.upsertOtpApproval(
+            LocalOtpApprovalEntity(
+                id = challengeId,
+                agreementId = agreement.id,
+                targetUid = LOCAL_USER_ID,
+                targetIdentifier = target,
+                otpHash = otpHash,
+                otpSalt = salt,
+                attempts = 0,
+                maxAttempts = 5,
+                used = false,
+                verified = false,
+                expiresAtMillis = expiresAt,
+                createdAtMillis = now,
+                verifiedAtMillis = null
+            )
+        )
+
+        OtpChallengeIssued(
+            challengeId = challengeId,
+            agreementId = agreement.id,
+            verificationCode = code,
+            expiresAtMillis = expiresAt,
+            targetIdentifier = target
+        )
+    }
 
     suspend fun verifyVerificationOtp(
-        appContext: Context,
+        context: Context,
         agreement: Agreement,
         challengeId: String,
         enteredOtp: String
-    ): Result<OtpVerifyOutcome> =
-        workflows.verifyVerificationOtp(appContext, agreement, challengeId, enteredOtp)
+    ): Result<OtpVerificationOutcome> = runCatching {
+        val record = dao.getOtpApprovalById(challengeId)
+            ?: return@runCatching OtpVerificationOutcome(
+                verified = false,
+                remainingAttempts = 0,
+                message = "لم يتم العثور على رمز التحقق المطلوب."
+            )
+
+        val now = System.currentTimeMillis()
+        if (record.used) {
+            return@runCatching OtpVerificationOutcome(
+                verified = false,
+                remainingAttempts = 0,
+                message = "تم استخدام رمز التحقق مسبقاً. يرجى إصدار رمز جديد."
+            )
+        }
+        if (now > record.expiresAtMillis) {
+            return@runCatching OtpVerificationOutcome(
+                verified = false,
+                remainingAttempts = 0,
+                message = "انتهت صلاحية رمز التحقق (5 دقائق). يرجى إصدار رمز جديد."
+            )
+        }
+        if (record.attempts >= record.maxAttempts) {
+            return@runCatching OtpVerificationOutcome(
+                verified = false,
+                remainingAttempts = 0,
+                message = "تم استنفاد جميع محاولات التحقق (5 محاولات). اطلب رمزاً جديداً."
+            )
+        }
+
+        val candidateHash = AgreementHasher.hashOtpChallenge(
+            agreementId = record.agreementId,
+            targetUid = record.targetUid,
+            otp = enteredOtp.trim(),
+            salt = record.otpSalt
+        )
+        if (candidateHash == record.otpHash) {
+            dao.upsertOtpApproval(
+                record.copy(
+                    used = true,
+                    verified = true,
+                    verifiedAtMillis = now
+                )
+            )
+            OtpVerificationOutcome(
+                verified = true,
+                remainingAttempts = record.maxAttempts - record.attempts,
+                message = "تم التحقق من رمز OTP بنجاح وحفظ حالة التحقق."
+            )
+        } else {
+            val nextAttempts = record.attempts + 1
+            val remaining = (record.maxAttempts - nextAttempts).coerceAtLeast(0)
+            dao.upsertOtpApproval(
+                record.copy(
+                    attempts = nextAttempts,
+                    used = remaining == 0
+                )
+            )
+            OtpVerificationOutcome(
+                verified = false,
+                remainingAttempts = remaining,
+                message = if (remaining == 0) {
+                    "رمز غير صحيح. تم قفل هذا التحدي؛ اطلب رمز OTP جديداً."
+                } else {
+                    "رمز التحقق غير صحيح. المحاولات المتبقية: $remaining"
+                }
+            )
+        }
+    }
 
     suspend fun signAgreement(
         appContext: Context,
@@ -1471,20 +767,186 @@ class AgreementRepository(
         biometricVerified: Boolean,
         credentialId: String?,
         verificationMethod: String,
-        signatureHex: String?
-    ): Result<AgreementSignature> =
-        workflows.signAgreement(
-            appContext = appContext,
-            agreement = agreement,
+        signatureHex: String?,
+        targetRole: String = "AUTO",
+        targetIndex: Int = -1
+    ): Result<AgreementSignature> = runCatching {
+        val profile = getActorProfile()
+        val entity = dao.getAgreementById(agreement.id)
+            ?: throw IllegalStateException("الميثاق غير موجود")
+        val latest = entity.toDomain()
+        require(latest.statusEnum == AgreementStatus.PENDING) {
+            "التوقيع متاح فقط للمواثيق التي في حالة (بانتظار الموافقة)"
+        }
+        require(phoneVerified || biometricVerified || !credentialId.isNullOrBlank()) {
+            "يرجى إتمام التحقق برمز OTP أو التوقيع البيومتري/Passkey أولاً"
+        }
+
+        val now = System.currentTimeMillis()
+        var chosenPartyIdx = -1
+        var chosenWitnessIdx = -1
+
+        when (targetRole) {
+            "PARTY" -> {
+                require(targetIndex in latest.parties.indices) { "الطرف المحدد غير موجود" }
+                chosenPartyIdx = targetIndex
+            }
+            "WITNESS" -> {
+                require(targetIndex in latest.witnesses.indices) { "الشاهد المحدد غير موجود" }
+                chosenWitnessIdx = targetIndex
+            }
+            else -> {
+                chosenPartyIdx = latest.parties.indexOfFirst { !it.approved }
+                if (chosenPartyIdx < 0) {
+                    chosenWitnessIdx = latest.witnesses.indexOfFirst { it.approvedAtMillis == null }
+                }
+            }
+        }
+
+        require(chosenPartyIdx >= 0 || chosenWitnessIdx >= 0) {
+            "تم توقيع جميع الأطراف والشهود مسبقاً على هذه النسخة."
+        }
+
+        val signerName: String
+        val roleLabel: String
+        val updatedParties: List<Party>
+        val updatedWitnesses: List<Witness>
+        val sigDocId: String
+
+        if (chosenPartyIdx >= 0) {
+            val targetParty = latest.parties[chosenPartyIdx]
+            require(!targetParty.approved) { "تم توثيق توقيع ${targetParty.name} مسبقاً." }
+            signerName = targetParty.name.ifBlank { profile.fullName }
+            roleLabel = targetParty.role.ifBlank { "PARTY" }
+            sigDocId = "${latest.id}_party_${chosenPartyIdx}_${latest.currentVersionId}"
+            val updatedParty = targetParty.copy(
+                verifiedPhone = targetParty.verifiedPhone || phoneVerified,
+                biometricVerified = targetParty.biometricVerified || biometricVerified,
+                approved = true,
+                credentialId = credentialId ?: targetParty.credentialId,
+                signedAtMillis = now,
+                verificationMethod = verificationMethod,
+                signatureHash = signatureHex ?: AgreementHasher.computeSha256(
+                    "${latest.id}|${latest.contentHash}|$signerName|$now"
+                )
+            )
+            updatedParties = latest.parties.mapIndexed { i, p -> if (i == chosenPartyIdx) updatedParty else p }
+            updatedWitnesses = latest.witnesses
+        } else {
+            val targetWitness = latest.witnesses[chosenWitnessIdx]
+            require(targetWitness.approvedAtMillis == null) { "تم توثيق شهادة ${targetWitness.name} مسبقاً." }
+            signerName = targetWitness.name.ifBlank { "شاهد ${chosenWitnessIdx + 1}" }
+            roleLabel = "شاهد"
+            sigDocId = "${latest.id}_witness_${chosenWitnessIdx}_${latest.currentVersionId}"
+            val updatedWitness = targetWitness.copy(
+                verifiedPhone = targetWitness.verifiedPhone || phoneVerified,
+                biometricVerified = targetWitness.biometricVerified || biometricVerified,
+                approvedAtMillis = now,
+                credentialId = credentialId ?: targetWitness.credentialId,
+                verificationMethod = verificationMethod,
+                signatureHash = signatureHex ?: AgreementHasher.computeSha256(
+                    "${latest.id}|${latest.contentHash}|$signerName|$now"
+                )
+            )
+            updatedParties = latest.parties
+            updatedWitnesses = latest.witnesses.mapIndexed { i, w -> if (i == chosenWitnessIdx) updatedWitness else w }
+        }
+
+        val deviceHash = AgreementHasher.computeSha256("${Build.MODEL}|${Build.BRAND}")
+        val sigEntity = LocalSignatureEntity(
+            id = sigDocId,
+            agreementId = latest.id,
+            userId = LOCAL_USER_ID,
+            signerName = signerName,
+            role = roleLabel,
+            versionId = latest.currentVersionId,
+            versionHash = latest.contentHash,
             phoneVerified = phoneVerified,
             biometricVerified = biometricVerified,
             credentialId = credentialId,
             verificationMethod = verificationMethod,
-            signatureHex = signatureHex
+            ipHash = deviceHash,
+            uaHash = AgreementHasher.computeSha256("Android-${Build.VERSION.SDK_INT}"),
+            signedAtMillis = now
+        )
+        val updatedAgreement = latest.copy(
+            parties = updatedParties,
+            witnesses = updatedWitnesses,
+            updatedAt = Timestamp.fromMillis(now)
         )
 
-    suspend fun approveAgreement(agreement: Agreement, note: String?): Result<Unit> =
-        workflows.approveAgreement(agreement, note)
+        runInTransaction {
+            dao.upsertSignature(sigEntity)
+            dao.upsertAgreement(updatedAgreement.toEntity())
+            insertAuditLogEntry(
+                agreementId = latest.id,
+                action = "توقيع وموافقة ($signerName - $roleLabel)",
+                actorName = signerName,
+                note = "طريقة التوثيق: $verificationMethod",
+                snapshotHash = latest.contentHash,
+                metadata = buildMap {
+                    put("versionId", latest.currentVersionId)
+                    put("method", verificationMethod)
+                    if (!credentialId.isNullOrBlank()) put("credentialId", credentialId)
+                }
+            )
+        }
+
+        sigEntity.toDomain()
+    }
+
+    suspend fun approveAgreement(agreement: Agreement, note: String?): Result<Unit> = runCatching {
+        val profile = getActorProfile()
+        val entity = dao.getAgreementById(agreement.id)
+            ?: throw IllegalStateException("الميثاق غير موجود")
+        val latest = entity.toDomain()
+        require(latest.statusEnum == AgreementStatus.PENDING) {
+            "الميثاق ليس في حالة انتظار الاعتماد"
+        }
+        require(latest.allPartiesSigned) {
+            "يجب توقيع جميع الأطراف أولاً قبل القفل والاعتماد النهائي"
+        }
+        require(latest.allWitnessesSigned) {
+            "يجب توقيع جميع الشهود المدرجين قبل القفل والاعتماد النهائي"
+        }
+
+        val now = System.currentTimeMillis()
+        val approvedHash = AgreementHasher.computeCanonicalApprovedHash(latest)
+        val approvedSnapshot = mapOf(
+            "agreementCode" to latest.agreementCode,
+            "versionId" to latest.currentVersionId,
+            "contentHash" to latest.contentHash,
+            "approvedHash" to approvedHash,
+            "lockedAtMillis" to now,
+            "partiesCount" to latest.parties.size,
+            "witnessesCount" to latest.witnesses.size
+        )
+
+        val updatedVersions = latest.versions.map { ver ->
+            if (ver.versionId == latest.currentVersionId) {
+                ver.copy(approvedBy = latest.parties.map { it.name })
+            } else ver
+        }
+
+        val lockedAgreement = latest.copy(
+            status = AgreementStatus.APPROVED.name,
+            approvedHash = approvedHash,
+            approvedSnapshot = approvedSnapshot,
+            versions = updatedVersions,
+            lockedAt = Timestamp.fromMillis(now),
+            updatedAt = Timestamp.fromMillis(now)
+        )
+        dao.upsertAgreement(lockedAgreement.toEntity())
+
+        insertAuditLogEntry(
+            agreementId = latest.id,
+            action = "اعتماد وقفل الميثاق نهائياً",
+            actorName = profile.fullName,
+            note = note?.trim()?.takeIf { it.isNotEmpty() } ?: "اكتمل توقيع جميع الأطراف والشهود وتم قفل النسخة.",
+            snapshotHash = approvedHash,
+            metadata = mapOf("versionId" to latest.currentVersionId, "approvedHash" to approvedHash)
+        )
+    }
 
     suspend fun requestAmendment(
         agreement: Agreement,
@@ -1496,10 +958,20 @@ class AgreementRepository(
         proposedRights: List<String>,
         proposedObligations: List<String>,
         proposedSpecialTerms: List<String>
-    ): Result<String> =
-        workflows.requestAmendment(
-            agreement = agreement,
-            reason = reason,
+    ): Result<String> = runCatching {
+        val profile = getActorProfile()
+        val latest = dao.getAgreementById(agreement.id)?.toDomain() ?: agreement
+        require(latest.statusEnum == AgreementStatus.APPROVED) {
+            "اقتراح التعديل متاح فقط للمواثيق المعتمدة والمقفلة"
+        }
+        require(proposedAmount.isFinite() && proposedAmount in 0.0..10_000_000_000.0) {
+            "قيمة المبلغ المقترح خارج النطاق المسموح"
+        }
+        val cleanReason = reason.trim()
+        require(cleanReason.length >= 3) { "يرجى توضيح سبب التعديل" }
+
+        val diffItems = AgreementHasher.computeAmendmentDiff(
+            current = latest,
             proposedTitle = proposedTitle,
             proposedDescription = proposedDescription,
             proposedAmount = proposedAmount,
@@ -1508,113 +980,243 @@ class AgreementRepository(
             proposedObligations = proposedObligations,
             proposedSpecialTerms = proposedSpecialTerms
         )
+        require(diffItems.isNotEmpty()) { "لم يتم تغيير أي بند عن النسخة المعتمدة الحالية" }
+
+        val now = System.currentTimeMillis()
+        val amendId = AgreementHasher.generateToken("amd")
+        val requiredKeys = latest.parties.mapIndexed { idx, party ->
+            "p$idx:${party.canonicalKey()}"
+        }
+
+        val entity = LocalAmendmentEntity(
+            id = amendId,
+            agreementId = latest.id,
+            baseVersionId = latest.currentVersionId,
+            proposedByUid = LOCAL_USER_ID,
+            proposedByName = profile.fullName,
+            reason = cleanReason,
+            proposedTitle = proposedTitle.trim(),
+            proposedDescription = proposedDescription.trim(),
+            proposedAmount = proposedAmount,
+            proposedDueDate = proposedDueDate.trim(),
+            proposedRightsJson = MeethaqJsonMapper.stringListToJson(proposedRights),
+            proposedObligationsJson = MeethaqJsonMapper.stringListToJson(proposedObligations),
+            proposedSpecialTermsJson = MeethaqJsonMapper.stringListToJson(proposedSpecialTerms),
+            diffItemsJson = MeethaqJsonMapper.diffItemsToJson(diffItems),
+            requiredPartyKeysJson = MeethaqJsonMapper.stringListToJson(requiredKeys),
+            approvedByUidsJson = MeethaqJsonMapper.stringListToJson(emptyList()),
+            approvedPartyKeysJson = MeethaqJsonMapper.stringListToJson(emptyList()),
+            rejectedByUid = null,
+            rejectionNote = null,
+            status = AmendmentStatus.PENDING.name,
+            appliedVersionId = null,
+            createdAtMillis = now,
+            resolvedAtMillis = null
+        )
+        dao.upsertAmendment(entity)
+
+        insertAuditLogEntry(
+            agreementId = latest.id,
+            action = "اقتراح تعديل جديد على الميثاق (${latest.currentVersionId})",
+            actorName = profile.fullName,
+            note = cleanReason,
+            snapshotHash = latest.contentHash,
+            metadata = mapOf("changesCount" to diffItems.size)
+        )
+        amendId
+    }
 
     suspend fun respondToAmendment(
         agreement: Agreement,
         amendment: AgreementAmendment,
         approve: Boolean,
-        note: String?
-    ): Result<Boolean> =
-        workflows.respondToAmendment(agreement, amendment, approve, note)
-
-    suspend fun requestEdits(agreement: Agreement, reason: String): Result<Unit> {
-        val docPath = "agreements/${agreement.id}"
-        return try {
-            val actor = requireActorIdentity()
-            require(isMemberIdentity(agreement, actor)) {
-                "غير مصرح لك بطلب تعديل هذا الميثاق."
-            }
-            val cleanReason = reason.trim().take(500)
-            require(cleanReason.length >= 3) { "يرجى توضيح التعديل المطلوب (3 أحرف على الأقل)." }
-            require(agreement.statusEnum == AgreementStatus.PENDING) {
-                "يمكن طلب التعديل فقط للمواثيق التي بانتظار الموافقة."
-            }
-
-            val agreementRef = db.collection("agreements").document(agreement.id)
-            val auditRef = agreementRef.collection("audit").document()
-
-            val batch = db.batch()
-            batch.update(
-                agreementRef,
-                mapOf(
-                    "status" to AgreementStatus.NEEDS_EDIT.name,
-                    "editRequestNote" to cleanReason,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.set(
-                auditRef,
-                mapOf(
-                    "agreementId" to agreement.id,
-                    "action" to "EDITS_REQUESTED",
-                    "actorUid" to actor.uid,
-                    "actorName" to actor.name,
-                    "note" to cleanReason,
-                    "snapshotHash" to agreement.contentHash,
-                    "participantUids" to agreement.participantUids,
-                    "participantEmails" to agreement.participantEmails,
-                    "participantPhones" to agreement.participantPhones,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+        note: String?,
+        targetPartyKey: String? = null
+    ): Result<Boolean> = runCatching {
+        val profile = getActorProfile()
+        val amendEntity = dao.getAmendmentById(amendment.id)
+            ?: throw IllegalStateException("طلب التعديل غير موجود")
+        val currentAmend = amendEntity.toDomain()
+        require(currentAmend.statusEnum == AmendmentStatus.PENDING) {
+            "تم البت في طلب التعديل هذا مسبقاً"
         }
+
+        val latest = dao.getAgreementById(agreement.id)?.toDomain() ?: agreement
+        val now = System.currentTimeMillis()
+
+        if (!approve) {
+            dao.upsertAmendment(
+                amendEntity.copy(
+                    rejectedByUid = LOCAL_USER_ID,
+                    rejectionNote = note?.trim(),
+                    status = AmendmentStatus.REJECTED.name,
+                    resolvedAtMillis = now
+                )
+            )
+            insertAuditLogEntry(
+                agreementId = latest.id,
+                action = "رفض طلب التعديل على (${currentAmend.baseVersionId})",
+                actorName = profile.fullName,
+                note = note?.trim()?.takeIf { it.isNotEmpty() } ?: currentAmend.reason,
+                snapshotHash = latest.approvedHash.ifBlank { latest.contentHash }
+            )
+            return@runCatching false
+        }
+
+        val nextKey = targetPartyKey?.takeIf { it.isNotBlank() }
+            ?: currentAmend.requiredPartyKeys.firstOrNull { it !in currentAmend.approvedPartyKeys }
+            ?: currentAmend.requiredPartyKeys.firstOrNull()
+            ?: "p0:${LOCAL_USER_ID}"
+
+        val updatedKeys = (currentAmend.approvedPartyKeys + nextKey).distinct()
+        val allApproved = currentAmend.requiredPartyKeys.isEmpty() ||
+            currentAmend.requiredPartyKeys.all { it in updatedKeys }
+
+        if (!allApproved) {
+            dao.upsertAmendment(
+                amendEntity.copy(
+                    approvedByUidsJson = MeethaqJsonMapper.stringListToJson(
+                        (currentAmend.approvedByUids + LOCAL_USER_ID).distinct()
+                    ),
+                    approvedPartyKeysJson = MeethaqJsonMapper.stringListToJson(updatedKeys)
+                )
+            )
+            insertAuditLogEntry(
+                agreementId = latest.id,
+                action = "تسجيل موافقة جزئية على التعديل (${updatedKeys.size}/${currentAmend.requiredPartyKeys.size})",
+                actorName = profile.fullName,
+                snapshotHash = latest.contentHash
+            )
+            return@runCatching false
+        }
+
+        val newVersionId = "v${latest.versions.size + 1}"
+        val newContentHash = AgreementHasher.computeContentHash(
+            agreementCode = latest.agreementCode,
+            title = currentAmend.proposedTitle,
+            type = latest.type,
+            description = currentAmend.proposedDescription,
+            amount = currentAmend.proposedAmount,
+            currency = latest.currency,
+            paymentMethod = latest.paymentMethod,
+            startDate = latest.startDate,
+            dueDate = currentAmend.proposedDueDate,
+            rights = currentAmend.proposedRights,
+            obligations = currentAmend.proposedObligations,
+            specialTerms = currentAmend.proposedSpecialTerms,
+            ownerId = latest.ownerId,
+            participantEmails = latest.participantEmails
+        )
+        val updatedAgreementPreLock = latest.copy(
+            title = currentAmend.proposedTitle,
+            description = currentAmend.proposedDescription,
+            amount = currentAmend.proposedAmount,
+            dueDate = currentAmend.proposedDueDate,
+            rights = currentAmend.proposedRights,
+            obligations = currentAmend.proposedObligations,
+            specialTerms = currentAmend.proposedSpecialTerms,
+            currentVersionId = newVersionId,
+            contentHash = newContentHash,
+            versions = latest.versions + AgreementVersion(
+                versionId = newVersionId,
+                hash = newContentHash,
+                createdAtMillis = now,
+                approvedBy = latest.parties.map { it.name }
+            ),
+            lastAppliedAmendmentId = currentAmend.id,
+            lockedAt = Timestamp.fromMillis(now),
+            updatedAt = Timestamp.fromMillis(now)
+        )
+        val newApprovedHash = AgreementHasher.computeCanonicalApprovedHash(updatedAgreementPreLock)
+        val finalAgreement = updatedAgreementPreLock.copy(
+            approvedHash = newApprovedHash,
+            approvedSnapshot = mapOf(
+                "agreementCode" to latest.agreementCode,
+                "versionId" to newVersionId,
+                "contentHash" to newContentHash,
+                "approvedHash" to newApprovedHash,
+                "lockedAtMillis" to now,
+                "appliedAmendmentId" to currentAmend.id
+            )
+        )
+        runInTransaction {
+            dao.upsertAgreement(finalAgreement.toEntity())
+
+            dao.upsertAmendment(
+                amendEntity.copy(
+                    approvedByUidsJson = MeethaqJsonMapper.stringListToJson(
+                        (currentAmend.approvedByUids + LOCAL_USER_ID).distinct()
+                    ),
+                    approvedPartyKeysJson = MeethaqJsonMapper.stringListToJson(updatedKeys),
+                    status = AmendmentStatus.APPROVED_APPLIED.name,
+                    appliedVersionId = newVersionId,
+                    resolvedAtMillis = now
+                )
+            )
+
+            insertAuditLogEntry(
+                agreementId = latest.id,
+                action = "اعتماد وتطبيق التعديل بالإجماع ($newVersionId)",
+                actorName = profile.fullName,
+                note = currentAmend.reason,
+                snapshotHash = newApprovedHash,
+                metadata = mapOf("appliedVersionId" to newVersionId)
+            )
+        }
+        true
     }
 
-    suspend fun markAgreementExpired(agreement: Agreement): Result<Unit> {
-        val docPath = "agreements/${agreement.id}"
-        return try {
-            val actor = requireActorIdentity()
-            require(isMemberIdentity(agreement, actor)) {
-                "غير مصرح لك بتعديل حالة هذا الميثاق."
-            }
-            require(
-                agreement.statusEnum == AgreementStatus.PENDING ||
-                    agreement.statusEnum == AgreementStatus.APPROVED
-            ) {
-                "لا يمكن إنهاء الميثاق من هذه الحالة."
-            }
-
-            val agreementRef = db.collection("agreements").document(agreement.id)
-            val auditRef = agreementRef.collection("audit").document()
-
-            val batch = db.batch()
-            batch.update(
-                agreementRef,
-                mapOf(
-                    "status" to AgreementStatus.EXPIRED.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.set(
-                auditRef,
-                mapOf(
-                    "agreementId" to agreement.id,
-                    "action" to "MARKED_EXPIRED",
-                    "actorUid" to actor.uid,
-                    "actorName" to actor.name,
-                    "note" to "تم إغلاق الميثاق بحالة منتهٍ وإتمام مدته.",
-                    "snapshotHash" to agreement.contentHash,
-                    "participantUids" to agreement.participantUids,
-                    "participantEmails" to agreement.participantEmails,
-                    "participantPhones" to agreement.participantPhones,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+    suspend fun requestEdits(agreement: Agreement, reason: String): Result<Unit> = runCatching {
+        val profile = getActorProfile()
+        val cleanReason = reason.trim()
+        require(cleanReason.length >= 3) { "يرجى كتابة ملاحظة التعديل" }
+        val entity = dao.getAgreementById(agreement.id)
+            ?: throw IllegalStateException("الميثاق غير موجود")
+        val domain = entity.toDomain()
+        require(domain.statusEnum == AgreementStatus.PENDING) {
+            "يمكن إعادة الميثاق للتعديل فقط أثناء المراجعة"
         }
+        val now = System.currentTimeMillis()
+        dao.upsertAgreement(
+            entity.copy(
+                status = AgreementStatus.NEEDS_EDIT.name,
+                editRequestNote = cleanReason,
+                updatedAtMillis = now
+            )
+        )
+        insertAuditLogEntry(
+            agreementId = domain.id,
+            action = "طلب تعديل بنود الميثاق",
+            actorName = profile.fullName,
+            note = cleanReason,
+            snapshotHash = domain.contentHash
+        )
+    }
+
+    suspend fun markAgreementExpired(agreement: Agreement): Result<Unit> = runCatching {
+        val profile = getActorProfile()
+        val entity = dao.getAgreementById(agreement.id)
+            ?: throw IllegalStateException("الميثاق غير موجود")
+        val domain = entity.toDomain()
+        require(
+            domain.statusEnum == AgreementStatus.PENDING ||
+                domain.statusEnum == AgreementStatus.APPROVED
+        ) {
+            "لا يمكن إنهاء ميثاق في حالته الحالية"
+        }
+        val now = System.currentTimeMillis()
+        dao.upsertAgreement(
+            entity.copy(
+                status = AgreementStatus.EXPIRED.name,
+                updatedAtMillis = now
+            )
+        )
+        insertAuditLogEntry(
+            agreementId = domain.id,
+            action = "إغلاق الميثاق بحالة (منتهٍ)",
+            actorName = profile.fullName,
+            snapshotHash = domain.approvedHash.ifBlank { domain.contentHash }
+        )
     }
 
     suspend fun recordPayment(
@@ -1622,126 +1224,178 @@ class AgreementRepository(
         amount: Double,
         method: PaymentMethodType,
         receiptReference: String,
-        paymentDateText: String = "",
-        attachment: AgreementAttachment? = null
-    ): Result<String> =
-        workflows.recordPayment(
-            agreement = agreement,
-            amount = amount,
-            method = method,
-            receiptReference = receiptReference,
-            paymentDateText = paymentDateText,
-            attachment = attachment
+        paymentDateText: String,
+        attachment: AgreementAttachment?
+    ): Result<String> = runCatching {
+        val profile = getActorProfile()
+        require(amount.isFinite() && amount > 0.0 && amount <= 10_000_000_000.0) {
+            "مبلغ الدفعة يجب أن يكون رقماً صحيحاً أكبر من صفر"
+        }
+        val cleanReceipt = receiptReference.trim()
+        require(cleanReceipt.isNotEmpty()) { "يرجى إدخال رقم المرجع أو الإيصال" }
+
+        val latest = dao.getAgreementById(agreement.id)?.toDomain() ?: agreement
+        require(latest.statusEnum != AgreementStatus.DRAFT && latest.statusEnum != AgreementStatus.EXPIRED) {
+            "لا يمكن تسجيل دفعات على مسودة غير مصدرة أو ميثاق منتهٍ"
+        }
+
+        val now = System.currentTimeMillis()
+        val paymentId = AgreementHasher.generateToken("pay")
+        dao.upsertPayment(
+            LocalPaymentEntity(
+                id = paymentId,
+                agreementId = latest.id,
+                recordedBy = LOCAL_USER_ID,
+                amount = amount,
+                confirmedAmount = 0.0,
+                paymentDateText = paymentDateText.trim(),
+                paidAtMillis = now,
+                method = method.name,
+                receiptReference = cleanReceipt,
+                attachmentJson = MeethaqJsonMapper.attachmentToJson(attachment),
+                confirmedByJson = MeethaqJsonMapper.stringListToJson(emptyList()),
+                confirmationMode = null,
+                confirmationNote = null,
+                witnessUid = null,
+                witnessOtpVerified = false,
+                status = PaymentStatus.PENDING_CONFIRMATION.name,
+                createdAtMillis = now
+            )
         )
+
+        insertAuditLogEntry(
+            agreementId = latest.id,
+            action = "تسجيل دفعة مالية ($cleanReceipt)",
+            actorName = profile.fullName,
+            note = String.format(Locale.US, "المبلغ: %.2f %s", amount, latest.currencyEnum.symbol),
+            snapshotHash = latest.approvedHash.ifBlank { latest.contentHash }
+        )
+        paymentId
+    }
 
     suspend fun confirmPayment(
         agreement: Agreement,
         payment: AgreementPayment,
-        mode: PaymentConfirmationMode = PaymentConfirmationMode.FULL,
-        confirmedAmountInput: Double = payment.amount,
-        note: String? = null,
-        witnessOtpChallengeId: String? = null
-    ): Result<Unit> =
-        workflows.confirmPayment(
-            agreement = agreement,
-            payment = payment,
-            mode = mode,
-            confirmedAmountInput = confirmedAmountInput,
-            note = note,
-            witnessOtpChallengeId = witnessOtpChallengeId
-        )
+        mode: PaymentConfirmationMode,
+        confirmedAmountInput: Double,
+        note: String?,
+        witnessOtpChallengeId: String?
+    ): Result<Unit> = runCatching {
+        val profile = getActorProfile()
+        val paymentEntity = dao.getPaymentById(payment.id)
+            ?: throw IllegalStateException("سجل الدفعة غير موجود")
+        val currentPayment = paymentEntity.toDomain()
+        require(!currentPayment.statusEnum.isFinalized) {
+            "تم تأكيد وقفل هذه الدفعة مسبقاً"
+        }
+
+        val (newStatus, finalConfirmedAmount) = when (mode) {
+            PaymentConfirmationMode.FULL -> PaymentStatus.CONFIRMED to currentPayment.amount
+            PaymentConfirmationMode.PARTIAL -> {
+                require(confirmedAmountInput.isFinite() && confirmedAmountInput > 0.0 && confirmedAmountInput < currentPayment.amount) {
+                    "المبلغ الجزئي المستلم يجب أن يكون أكبر من 0 وأقل من ${currentPayment.amount}"
+                }
+                PaymentStatus.PARTIAL_CONFIRMED to confirmedAmountInput
+            }
+            PaymentConfirmationMode.NOT_RECEIVED -> PaymentStatus.NOT_RECEIVED to 0.0
+        }
+
+        val witnessVerified = !witnessOtpChallengeId.isNullOrBlank()
+        runInTransaction {
+            dao.upsertPayment(
+                paymentEntity.copy(
+                    confirmedAmount = finalConfirmedAmount,
+                    confirmedByJson = MeethaqJsonMapper.stringListToJson(listOf(LOCAL_USER_ID)),
+                    confirmationMode = mode.name,
+                    confirmationNote = note?.trim()?.takeIf { it.isNotEmpty() },
+                    witnessUid = if (witnessVerified) LOCAL_USER_ID else null,
+                    witnessOtpVerified = witnessVerified,
+                    status = newStatus.name
+                )
+            )
+
+            val allPayments = dao.getPayments(agreement.id).map { it.toDomain() }
+            val newPaidTotal = allPayments.sumOf { p ->
+                when (p.statusEnum) {
+                    PaymentStatus.CONFIRMED -> if (p.confirmedAmount > 0.0) p.confirmedAmount else p.amount
+                    PaymentStatus.PARTIAL_CONFIRMED -> p.confirmedAmount
+                    else -> 0.0
+                }
+            }
+            val agEntity = dao.getAgreementById(agreement.id)
+            if (agEntity != null) {
+                dao.upsertAgreement(
+                    agEntity.copy(
+                        paidTotal = newPaidTotal,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            }
+
+            insertAuditLogEntry(
+                agreementId = agreement.id,
+                action = "تأكيد وقفل دفعة (${mode.arabicLabel})",
+                actorName = profile.fullName,
+                note = note?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: String.format(Locale.US, "المؤكد: %.2f", finalConfirmedAmount),
+                snapshotHash = agEntity?.approvedHash?.ifBlank { agEntity.contentHash }.orEmpty()
+            )
+        }
+    }
 
     suspend fun openDispute(
         agreement: Agreement,
         disputeType: String,
         details: String,
         evidenceNotes: List<String>
-    ): Result<String> {
-        var docPath = "agreements/${agreement.id}/disputes"
-        return try {
-            val actor = requireActorIdentity()
-            require(isMemberIdentity(agreement, actor)) {
-                "غير مصرح لك بفتح نزاع على هذا الميثاق."
-            }
-            val cleanType = disputeType.trim().take(80)
-            val cleanDetails = details.trim().take(2000)
-            val cleanEvidence = evidenceNotes.map { it.trim() }.filter { it.isNotEmpty() }.take(10)
+    ): Result<String> = runCatching {
+        val profile = getActorProfile()
+        val cleanType = disputeType.trim()
+        val cleanDetails = details.trim()
+        require(cleanType.length >= 2) { "يرجى تحديد نوع النزاع" }
+        require(cleanDetails.length >= 5) { "يرجى كتابة تفاصيل النزاع" }
 
-            require(cleanType.length >= 2) { "يرجى تحديد نوع النزاع." }
-            require(cleanDetails.length >= 10) { "يرجى شرح تفاصيل النزاع (10 أحرف على الأقل)." }
-            require(
-                agreement.statusEnum == AgreementStatus.PENDING ||
-                    agreement.statusEnum == AgreementStatus.APPROVED
-            ) {
-                "لا يمكن فتح نزاع من الحالة الحالية للميثاق."
-            }
+        val entity = dao.getAgreementById(agreement.id)
+            ?: throw IllegalStateException("الميثاق غير موجود")
+        val latest = entity.toDomain()
+        val now = System.currentTimeMillis()
+        val disputeId = AgreementHasher.generateToken("dsp")
 
-            val updatedUids = (agreement.participantUids + actor.uid).distinct()
-            val updatedEmails = if (actor.email.isNotBlank()) {
-                (agreement.participantEmails + actor.email).distinct()
-            } else {
-                agreement.participantEmails
-            }
-            val updatedPhones = if (actor.phone.isNotBlank()) {
-                (agreement.participantPhones + actor.phone).distinct()
-            } else {
-                agreement.participantPhones
-            }
-
-            val agreementRef = db.collection("agreements").document(agreement.id)
-            val disputeRef = agreementRef.collection("disputes").document()
-            val auditRef = agreementRef.collection("audit").document()
-            docPath = disputeRef.path
-
-            val batch = db.batch()
-            batch.update(
-                agreementRef,
-                mapOf(
-                    "status" to AgreementStatus.DISPUTED.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
+        runInTransaction {
+            dao.upsertDispute(
+                LocalDisputeEntity(
+                    id = disputeId,
+                    agreementId = latest.id,
+                    type = cleanType,
+                    details = cleanDetails,
+                    evidenceNotesJson = MeethaqJsonMapper.stringListToJson(
+                        evidenceNotes.map { it.trim() }.filter { it.isNotEmpty() }
+                    ),
+                    status = DisputeStatus.OPEN.name,
+                    openedBy = LOCAL_USER_ID,
+                    openedByName = profile.fullName,
+                    repliesJson = MeethaqJsonMapper.repliesToJson(emptyList()),
+                    createdAtMillis = now,
+                    updatedAtMillis = now
                 )
             )
-            batch.set(
-                disputeRef,
-                mapOf(
-                    "agreementId" to agreement.id,
-                    "type" to cleanType,
-                    "details" to cleanDetails,
-                    "evidenceNotes" to cleanEvidence,
-                    "status" to DisputeStatus.OPEN.name,
-                    "openedBy" to actor.uid,
-                    "openedByName" to actor.name,
-                    "replies" to emptyList<Map<String, Any>>(),
-                    "participantUids" to updatedUids,
-                    "participantEmails" to updatedEmails,
-                    "participantPhones" to updatedPhones,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
+
+            dao.upsertAgreement(
+                entity.copy(
+                    status = AgreementStatus.DISPUTED.name,
+                    updatedAtMillis = now
                 )
             )
-            batch.set(
-                auditRef,
-                mapOf(
-                    "agreementId" to agreement.id,
-                    "action" to "DISPUTE_OPENED",
-                    "actorUid" to actor.uid,
-                    "actorName" to actor.name,
-                    "note" to "فتح نزاع ($cleanType): ${cleanDetails.take(120)}",
-                    "snapshotHash" to agreement.contentHash,
-                    "participantUids" to updatedUids,
-                    "participantEmails" to updatedEmails,
-                    "participantPhones" to updatedPhones,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
+
+            insertAuditLogEntry(
+                agreementId = latest.id,
+                action = "فتح ملف نزاع ($cleanType)",
+                actorName = profile.fullName,
+                note = cleanDetails.take(180),
+                snapshotHash = latest.approvedHash.ifBlank { latest.contentHash }
             )
-            batch.commit().await()
-            Result.success(disputeRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
         }
+        disputeId
     }
 
     suspend fun replyToDispute(
@@ -1749,60 +1403,59 @@ class AgreementRepository(
         dispute: AgreementDispute,
         message: String,
         newStatus: DisputeStatus
-    ): Result<Unit> {
-        val docPath = "agreements/${agreement.id}/disputes/${dispute.id}"
-        return try {
-            val actor = requireActorIdentity()
-            require(isMemberIdentity(agreement, actor)) {
-                "غير مصرح لك بالرد على هذا النزاع."
-            }
-            val cleanMsg = message.trim().take(800)
-            require(cleanMsg.length >= 2) { "يرجى كتابة الرد قبل الإرسال." }
+    ): Result<Unit> = runCatching {
+        val profile = getActorProfile()
+        val cleanMsg = message.trim()
+        require(cleanMsg.length >= 2) { "يرجى كتابة نص الرد" }
+        val disputeEntity = dao.getDisputeById(dispute.id)
+            ?: throw IllegalStateException("ملف النزاع غير موجود")
+        val currentDispute = disputeEntity.toDomain()
+        val now = System.currentTimeMillis()
 
-            val updatedReplies = (
-                dispute.replies + DisputeReply(
-                    authorUid = actor.uid,
-                    authorName = actor.name,
-                    message = cleanMsg,
-                    createdAtMillis = System.currentTimeMillis()
-                )
-                ).takeLast(30)
-
-            val agreementRef = db.collection("agreements").document(agreement.id)
-            val disputeRef = agreementRef.collection("disputes").document(dispute.id)
-            val auditRef = agreementRef.collection("audit").document()
-
-            val batch = db.batch()
-            batch.update(
-                disputeRef,
-                mapOf(
-                    "replies" to updatedReplies.map { it.toMap() },
-                    "status" to newStatus.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+        val updatedReplies = currentDispute.replies + DisputeReply(
+            authorUid = LOCAL_USER_ID,
+            authorName = profile.fullName,
+            message = cleanMsg,
+            createdAtMillis = now
+        )
+        dao.upsertDispute(
+            disputeEntity.copy(
+                status = newStatus.name,
+                repliesJson = MeethaqJsonMapper.repliesToJson(updatedReplies),
+                updatedAtMillis = now
             )
-            batch.set(
-                auditRef,
-                mapOf(
-                    "agreementId" to agreement.id,
-                    "action" to "DISPUTE_REPLY",
-                    "actorUid" to actor.uid,
-                    "actorName" to actor.name,
-                    "note" to "رد على النزاع (${newStatus.arabicLabel}): ${cleanMsg.take(120)}",
-                    "snapshotHash" to agreement.contentHash,
-                    "participantUids" to agreement.participantUids,
-                    "participantEmails" to agreement.participantEmails,
-                    "participantPhones" to agreement.participantPhones,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
+        )
+
+        insertAuditLogEntry(
+            agreementId = agreement.id,
+            action = "رد وتحديث حالة النزاع إلى (${newStatus.arabicLabel})",
+            actorName = profile.fullName,
+            note = cleanMsg.take(180),
+            snapshotHash = agreement.approvedHash.ifBlank { agreement.contentHash }
+        )
+    }
+
+    private suspend fun insertAuditLogEntry(
+        agreementId: String,
+        action: String,
+        actorName: String,
+        note: String? = null,
+        snapshotHash: String = "",
+        metadata: Map<String, Any> = emptyMap()
+    ) {
+        val now = System.currentTimeMillis()
+        dao.insertAuditLog(
+            LocalAuditLogEntity(
+                id = AgreementHasher.generateToken("aud"),
+                agreementId = agreementId,
+                action = action,
+                actorUid = LOCAL_USER_ID,
+                actorName = actorName,
+                note = note,
+                metadataJson = MeethaqJsonMapper.mapToJson(metadata).orEmpty(),
+                snapshotHash = snapshotHash,
+                createdAtMillis = now
             )
-            batch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
+        )
     }
 }

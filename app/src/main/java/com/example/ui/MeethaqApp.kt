@@ -1,6 +1,5 @@
 package com.example.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -17,13 +15,12 @@ import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -35,13 +32,14 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -57,13 +55,13 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.ui.components.MeethaqShieldLogo
-import com.example.ui.screens.AccountScreen
 import com.example.ui.screens.AgreementDetailScreen
 import com.example.ui.screens.AgreementsListScreen
 import com.example.ui.screens.CreateAgreementScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.ProfileSettingsScreen
 import com.example.ui.screens.VerifyScreen
-import com.example.ui.theme.EditOrange
+import com.example.ui.screens.extractBioVerifyCode
 import com.example.ui.theme.GoldMetallic
 import com.example.ui.viewmodel.MeethaqViewModel
 
@@ -87,30 +85,26 @@ private val mainTabs = listOf(
     NavTab(ROUTE_AGREEMENTS, R.string.nav_agreements, Icons.Filled.Description, Icons.Outlined.Description, "nav_agreements"),
     NavTab(ROUTE_CREATE, R.string.nav_create, Icons.Filled.AddCircle, Icons.Outlined.AddCircleOutline, "nav_create"),
     NavTab(ROUTE_VERIFY, R.string.nav_verify, Icons.Filled.Fingerprint, Icons.Outlined.Fingerprint, "nav_verify"),
-    NavTab(ROUTE_ACCOUNT, R.string.nav_account, Icons.Filled.Person, Icons.Outlined.Person, "nav_account")
+    NavTab(ROUTE_ACCOUNT, R.string.nav_account, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_account")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MeethaqAuthenticatedApp(
+fun MeethaqApp(
     viewModel: MeethaqViewModel,
     displayName: String,
     photoUrl: String?,
-    pendingAgreementToOpen: String? = null,
-    onConsumedPendingAgreement: () -> Unit = {},
-    onOpenInviteToken: (String) -> Unit = {},
-    onSignOutClick: () -> Unit,
-    onSignOutAllDevicesClick: () -> Unit
+    pendingDeepLinkUri: String? = null,
+    onDeepLinkConsumed: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_DASHBOARD
+    var pendingVerifyQuery by remember { mutableStateOf("") }
 
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
-    val newDeviceAlert by viewModel.newDeviceAlert.collectAsStateWithLifecycle()
     val agreementsState by viewModel.agreementsState.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
-    val sessionsState by viewModel.sessionsState.collectAsStateWithLifecycle()
     val invitationsState by viewModel.invitationsState.collectAsStateWithLifecycle()
     val selectedAgreementState by viewModel.selectedAgreementState.collectAsStateWithLifecycle()
     val selectedAgreementPayments by viewModel.selectedAgreementPayments.collectAsStateWithLifecycle()
@@ -150,17 +144,26 @@ fun MeethaqAuthenticatedApp(
         }
     }
 
-    LaunchedEffect(pendingAgreementToOpen) {
-        val id = pendingAgreementToOpen
-        if (!id.isNullOrBlank()) {
-            openAgreementDetail(id)
-            onConsumedPendingAgreement()
+    LaunchedEffect(pendingDeepLinkUri) {
+        val rawUri = pendingDeepLinkUri?.trim().orEmpty()
+        if (rawUri.isNotEmpty()) {
+            val extractedVerify = if (rawUri.contains("/verify", ignoreCase = true) ||
+                rawUri.startsWith("meethaq://verify", ignoreCase = true)
+            ) {
+                extractBioVerifyCode(rawUri).orEmpty()
+            } else {
+                rawUri
+            }
+            if (extractedVerify.isNotBlank()) {
+                pendingVerifyQuery = extractedVerify
+            }
+            navigateToTab(ROUTE_VERIFY)
+            onDeepLinkConsumed()
         }
     }
 
     val resolvedPhone = userProfile?.phone?.ifBlank { viewModel.currentUserPhone } ?: viewModel.currentUserPhone
     val resolvedName = userProfile?.fullName?.ifBlank { displayName } ?: displayName
-
     val showChrome = currentRoute != ROUTE_DETAIL
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -267,191 +270,155 @@ fun MeethaqAuthenticatedApp(
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    // In-App New Device Sign-In Notification Banner
-                    if (newDeviceAlert != null && showChrome) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            shape = MaterialTheme.shapes.medium,
-                            color = EditOrange.copy(alpha = 0.15f),
-                            border = BorderStroke(1.dp, EditOrange)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = EditOrange)
-                                Text(
-                                    text = newDeviceAlert!!,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = { viewModel.dismissNewDeviceAlert() }) {
-                                    Text("حسناً")
-                                }
-                            }
+                Box(modifier = Modifier.weight(1f)) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = ROUTE_DASHBOARD
+                    ) {
+                        composable(ROUTE_DASHBOARD) {
+                            DashboardScreen(
+                                agreementsState = agreementsState,
+                                currentUserName = resolvedName,
+                                currentUserEmail = viewModel.currentUserEmail,
+                                currentUserPhone = resolvedPhone,
+                                currentUserId = viewModel.currentUserId,
+                                onCreateAgreementClick = {
+                                    viewModel.startEditingAgreement(null)
+                                    navigateToTab(ROUTE_CREATE)
+                                },
+                                onViewAllAgreementsClick = { navigateToTab(ROUTE_AGREEMENTS) },
+                                onOpenVerifyClick = { navigateToTab(ROUTE_VERIFY) },
+                                onOpenAccountClick = { navigateToTab(ROUTE_ACCOUNT) },
+                                onAgreementClick = { openAgreementDetail(it) }
+                            )
                         }
-                    }
 
-                    Box(modifier = Modifier.weight(1f)) {
-                        NavHost(
-                            navController = navController,
-                            startDestination = ROUTE_DASHBOARD
-                        ) {
-                            composable(ROUTE_DASHBOARD) {
-                                DashboardScreen(
-                                    agreementsState = agreementsState,
-                                    currentUserName = resolvedName,
-                                    currentUserEmail = viewModel.currentUserEmail,
-                                    currentUserPhone = resolvedPhone,
-                                    currentUserId = viewModel.currentUserId,
-                                    onCreateAgreementClick = {
-                                        viewModel.startEditingAgreement(null)
-                                        navigateToTab(ROUTE_CREATE)
-                                    },
-                                    onViewAllAgreementsClick = { navigateToTab(ROUTE_AGREEMENTS) },
-                                    onOpenVerifyClick = { navigateToTab(ROUTE_VERIFY) },
-                                    onOpenAccountClick = { navigateToTab(ROUTE_ACCOUNT) },
-                                    onOpenInviteToken = onOpenInviteToken,
-                                    onAgreementClick = { openAgreementDetail(it) }
-                                )
-                            }
+                        composable(ROUTE_AGREEMENTS) {
+                            AgreementsListScreen(
+                                agreementsState = agreementsState,
+                                selectedFilter = selectedFilter,
+                                searchQuery = searchQuery,
+                                currentUserEmail = viewModel.currentUserEmail,
+                                currentUserPhone = resolvedPhone,
+                                currentUserId = viewModel.currentUserId,
+                                onFilterSelected = viewModel::setFilter,
+                                onSearchQueryChange = viewModel::setSearchQuery,
+                                onAgreementClick = { openAgreementDetail(it) },
+                                onCreateAgreementClick = {
+                                    viewModel.startEditingAgreement(null)
+                                    navigateToTab(ROUTE_CREATE)
+                                }
+                            )
+                        }
 
-                            composable(ROUTE_AGREEMENTS) {
-                                AgreementsListScreen(
-                                    agreementsState = agreementsState,
-                                    selectedFilter = selectedFilter,
-                                    searchQuery = searchQuery,
-                                    currentUserEmail = viewModel.currentUserEmail,
-                                    currentUserPhone = resolvedPhone,
-                                    currentUserId = viewModel.currentUserId,
-                                    onFilterSelected = viewModel::setFilter,
-                                    onSearchQueryChange = viewModel::setSearchQuery,
-                                    onAgreementClick = { openAgreementDetail(it) },
-                                    onCreateAgreementClick = {
-                                        viewModel.startEditingAgreement(null)
-                                        navigateToTab(ROUTE_CREATE)
+                        composable(ROUTE_CREATE) {
+                            CreateAgreementScreen(
+                                currentUserId = viewModel.currentUserId,
+                                currentUserName = resolvedName,
+                                currentUserEmail = viewModel.currentUserEmail,
+                                currentUserPhone = resolvedPhone,
+                                editingAgreement = editingAgreement,
+                                actionFeedback = actionFeedback,
+                                onSaveSubmit = viewModel::saveAgreement,
+                                onAutoSaveCloudDraft = viewModel::autoSaveCloudDraft,
+                                onCancelEditing = {
+                                    viewModel.startEditingAgreement(null)
+                                    navigateToTab(ROUTE_AGREEMENTS)
+                                },
+                                onAgreementSaved = { newId ->
+                                    viewModel.selectAgreement(newId)
+                                    navController.navigate(ROUTE_DETAIL) {
+                                        popUpTo(ROUTE_DASHBOARD) { saveState = true }
+                                        launchSingleTop = true
                                     }
-                                )
-                            }
+                                },
+                                onClearFeedback = viewModel::clearActionFeedback
+                            )
+                        }
 
-                            composable(ROUTE_CREATE) {
-                                CreateAgreementScreen(
-                                    currentUserId = viewModel.currentUserId,
-                                    currentUserName = resolvedName,
-                                    currentUserEmail = viewModel.currentUserEmail,
-                                    currentUserPhone = resolvedPhone,
-                                    editingAgreement = editingAgreement,
-                                    actionFeedback = actionFeedback,
-                                    onSaveSubmit = viewModel::saveAgreement,
-                                    onAutoSaveCloudDraft = viewModel::autoSaveCloudDraft,
-                                    onCancelEditing = {
-                                        viewModel.startEditingAgreement(null)
-                                        navigateToTab(ROUTE_AGREEMENTS)
-                                    },
-                                    onAgreementSaved = { newId ->
-                                        viewModel.selectAgreement(newId)
-                                        navController.navigate(ROUTE_DETAIL) {
-                                            popUpTo(ROUTE_DASHBOARD) { saveState = true }
-                                            launchSingleTop = true
-                                        }
-                                    },
-                                    onClearFeedback = viewModel::clearActionFeedback
-                                )
-                            }
+                        composable(ROUTE_VERIFY) {
+                            VerifyScreen(
+                                agreementsState = agreementsState,
+                                vaultState = vaultState,
+                                invitationsState = invitationsState,
+                                actionFeedback = actionFeedback,
+                                onOpenAgreement = { openAgreementDetail(it) },
+                                onAddVaultDocument = viewModel::addVaultDocument,
+                                onClearFeedback = viewModel::clearActionFeedback,
+                                initialQuery = pendingVerifyQuery,
+                                onConsumeInitialQuery = { pendingVerifyQuery = "" }
+                            )
+                        }
 
-                            composable(ROUTE_VERIFY) {
-                                VerifyScreen(
-                                    agreementsState = agreementsState,
-                                    vaultState = vaultState,
-                                    invitationsState = invitationsState,
-                                    actionFeedback = actionFeedback,
-                                    onOpenAgreement = { openAgreementDetail(it) },
-                                    onOpenInviteToken = onOpenInviteToken,
-                                    onAddVaultDocument = viewModel::addVaultDocument,
-                                    onClearFeedback = viewModel::clearActionFeedback
-                                )
-                            }
+                        composable(ROUTE_ACCOUNT) {
+                            ProfileSettingsScreen(
+                                displayName = displayName,
+                                photoUrl = photoUrl,
+                                userProfile = userProfile,
+                                themePreference = themePreference,
+                                actionFeedback = actionFeedback,
+                                onThemeSelected = viewModel::updateThemePreference,
+                                onUpdateProfile = viewModel::updateUserProfile,
+                                onPhoneVerified = viewModel::updateUserPhone,
+                                onPhotoSelected = viewModel::updateUserPhotoUri,
+                                onClearFeedback = viewModel::clearActionFeedback
+                            )
+                        }
 
-                            composable(ROUTE_ACCOUNT) {
-                                AccountScreen(
-                                    displayName = displayName,
-                                    email = viewModel.currentUserEmail,
-                                    photoUrl = photoUrl,
-                                    currentSessionId = viewModel.currentSessionId,
-                                    userProfile = userProfile,
-                                    sessionsState = sessionsState,
-                                    themePreference = themePreference,
-                                    actionFeedback = actionFeedback,
-                                    onThemeSelected = viewModel::updateThemePreference,
-                                    onUpdateProfile = viewModel::updateUserProfile,
-                                    onPhoneVerified = viewModel::updateUserPhone,
-                                    onChangePassword = viewModel::changePassword,
-                                    onRevokeSession = { sid -> viewModel.revokeSession(sid) },
-                                    onSignOutClick = onSignOutClick,
-                                    onSignOutAllDevicesClick = onSignOutAllDevicesClick,
-                                    onClearFeedback = viewModel::clearActionFeedback
-                                )
-                            }
-
-                            composable(ROUTE_DETAIL) {
-                                val selectedAgreement = (selectedAgreementState as? com.example.model.UiState.Success)?.data
-                                val otpVerifiedHere = selectedAgreement != null && localOtpVerifiedAgreementId == selectedAgreement.id
-                                val verifiedChallengeHere = if (otpVerifiedHere) localOtpChallengeId else null
-                                AgreementDetailScreen(
-                                    agreementState = selectedAgreementState,
-                                    paymentsState = selectedAgreementPayments,
-                                    disputesState = selectedAgreementDisputes,
-                                    auditState = selectedAgreementAudit,
-                                    invitationsState = invitationsState,
-                                    signaturesState = selectedAgreementSignatures,
-                                    amendmentsState = selectedAgreementAmendments,
-                                    currentUserId = viewModel.currentUserId,
-                                    currentUserEmail = viewModel.currentUserEmail,
-                                    currentUserPhone = resolvedPhone,
-                                    activeOtpChallenge = activeOtpChallenge,
-                                    otpVerifiedLocally = otpVerifiedHere,
-                                    verifiedWitnessOtpChallengeId = verifiedChallengeHere,
-                                    pendingBiometricSignature = pendingBiometricSignature,
-                                    actionFeedback = actionFeedback,
-                                    onBack = {
-                                        viewModel.clearActionFeedback()
+                        composable(ROUTE_DETAIL) {
+                            val selectedAgreement = (selectedAgreementState as? com.example.model.UiState.Success)?.data
+                            val otpVerifiedHere = selectedAgreement != null && localOtpVerifiedAgreementId == selectedAgreement.id
+                            val verifiedChallengeHere = if (otpVerifiedHere) localOtpChallengeId else null
+                            AgreementDetailScreen(
+                                agreementState = selectedAgreementState,
+                                paymentsState = selectedAgreementPayments,
+                                disputesState = selectedAgreementDisputes,
+                                auditState = selectedAgreementAudit,
+                                invitationsState = invitationsState,
+                                signaturesState = selectedAgreementSignatures,
+                                amendmentsState = selectedAgreementAmendments,
+                                currentUserId = viewModel.currentUserId,
+                                currentUserEmail = viewModel.currentUserEmail,
+                                currentUserPhone = resolvedPhone,
+                                activeOtpChallenge = activeOtpChallenge,
+                                otpVerifiedLocally = otpVerifiedHere,
+                                verifiedWitnessOtpChallengeId = verifiedChallengeHere,
+                                pendingBiometricSignature = pendingBiometricSignature,
+                                actionFeedback = actionFeedback,
+                                onBack = {
+                                    viewModel.clearActionFeedback()
+                                    navController.popBackStack()
+                                },
+                                onEditDraftOrNeedsEdit = { ag ->
+                                    viewModel.clearActionFeedback()
+                                    viewModel.startEditingAgreement(ag)
+                                    navController.navigate(ROUTE_CREATE) {
+                                        popUpTo(ROUTE_DASHBOARD) { saveState = true }
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onSendInvitations = viewModel::sendInvitations,
+                                onArchiveAgreement = { ag ->
+                                    viewModel.archiveAgreement(ag) {
                                         navController.popBackStack()
-                                    },
-                                    onEditDraftOrNeedsEdit = { ag ->
-                                        viewModel.clearActionFeedback()
-                                        viewModel.startEditingAgreement(ag)
-                                        navController.navigate(ROUTE_CREATE) {
-                                            popUpTo(ROUTE_DASHBOARD) { saveState = true }
-                                            launchSingleTop = true
-                                        }
-                                    },
-                                    onSendInvitations = viewModel::sendInvitations,
-                                    onArchiveAgreement = { ag ->
-                                        viewModel.archiveAgreement(ag) {
-                                            navController.popBackStack()
-                                        }
-                                    },
-                                    onRequestOtp = viewModel::requestAgreementOtp,
-                                    onVerifyOtp = viewModel::verifyAgreementOtp,
-                                    onBiometricSigned = viewModel::onBiometricSignedLocally,
-                                    onSignAgreement = viewModel::signAgreementDualFactor,
-                                    onApproveAgreement = viewModel::approveAgreement,
-                                    onRequestAmendment = viewModel::requestAmendment,
-                                    onRespondToAmendment = viewModel::respondToAmendment,
-                                    onRequestEdits = viewModel::requestEdits,
-                                    onMarkExpired = viewModel::markAgreementExpired,
-                                    onRecordPayment = viewModel::recordPayment,
-                                    onConfirmPayment = viewModel::confirmPayment,
-                                    onOpenDispute = viewModel::openDispute,
-                                    onReplyToDispute = viewModel::replyToDispute,
-                                    onLocalFeedbackError = viewModel::setLocalError,
-                                    onClearFeedback = viewModel::clearActionFeedback
-                                )
-                            }
+                                    }
+                                },
+                                onRequestOtp = viewModel::requestAgreementOtp,
+                                onVerifyOtp = viewModel::verifyAgreementOtp,
+                                onBiometricSigned = viewModel::onBiometricSignedLocally,
+                                onSignAgreement = viewModel::signAgreementDualFactor,
+                                onApproveAgreement = viewModel::approveAgreement,
+                                onRequestAmendment = viewModel::requestAmendment,
+                                onRespondToAmendment = viewModel::respondToAmendment,
+                                onRequestEdits = viewModel::requestEdits,
+                                onMarkExpired = viewModel::markAgreementExpired,
+                                onRecordPayment = viewModel::recordPayment,
+                                onConfirmPayment = viewModel::confirmPayment,
+                                onOpenDispute = viewModel::openDispute,
+                                onReplyToDispute = viewModel::replyToDispute,
+                                onLocalFeedbackError = viewModel::setLocalError,
+                                onClearFeedback = viewModel::clearActionFeedback
+                            )
                         }
                     }
                 }

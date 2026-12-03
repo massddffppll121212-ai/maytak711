@@ -6,8 +6,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.crypto.BiometricSignatureResult
 import com.example.data.AgreementRepository
-import com.example.data.AuthManager
-import com.example.data.AuthRateLimiter
+import com.example.data.DEFAULT_LOCAL_NAME
+import com.example.data.DraftAutoSaveStore
+import com.example.data.LOCAL_USER_ID
 import com.example.data.OtpChallengeIssued
 import com.example.data.toArabicErrorMessage
 import com.example.model.Agreement
@@ -16,7 +17,6 @@ import com.example.model.AgreementAttachment
 import com.example.model.AgreementDispute
 import com.example.model.AgreementPayment
 import com.example.model.AgreementSignature
-import com.example.model.AgreementStatus
 import com.example.model.AgreementType
 import com.example.model.AuditLog
 import com.example.model.CurrencyCode
@@ -29,11 +29,8 @@ import com.example.model.PaymentMethodType
 import com.example.model.ThemePreference
 import com.example.model.UiState
 import com.example.model.UserProfile
-import com.example.model.UserSession
 import com.example.model.VaultDocument
 import com.example.model.Witness
-import com.google.firebase.firestore.FirebaseFirestoreException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -66,20 +63,10 @@ sealed interface ActionFeedback {
 class MeethaqViewModel(
     private val repository: AgreementRepository,
     private val appContext: Context,
-    val currentUserId: String,
-    val currentUserEmail: String,
+    val currentUserId: String = LOCAL_USER_ID,
+    val currentUserEmail: String = "",
     val currentUserPhone: String = ""
 ) : ViewModel() {
-
-    val currentSessionId: String = AuthRateLimiter.computeDeviceSessionId(appContext, currentUserId)
-
-    private val _newDeviceAlert = MutableStateFlow<String?>(null)
-    val newDeviceAlert: StateFlow<String?> = _newDeviceAlert.asStateFlow()
-
-    private val _sessionRevokedExternally = MutableStateFlow(false)
-    val sessionRevokedExternally: StateFlow<Boolean> = _sessionRevokedExternally.asStateFlow()
-
-    private var currentSessionRegistered = false
 
     private val _selectedAgreementId = MutableStateFlow<String?>(null)
     val selectedAgreementId: StateFlow<String?> = _selectedAgreementId.asStateFlow()
@@ -110,17 +97,9 @@ class MeethaqViewModel(
 
     private val _localThemeOverride = MutableStateFlow<ThemePreference?>(null)
 
-    private fun <T> unwrapFirestoreError(error: Throwable): Throwable {
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        return firestoreError ?: error
-    }
-
     val userProfile: StateFlow<UserProfile?> = repository.observeUserProfile(currentUserId)
         .catch { error ->
-            Log.w(TAG, "Failed to observe user profile", unwrapFirestoreError<UserProfile?>(error))
+            Log.w(TAG, "Failed to observe user profile", error)
             emit(null)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
@@ -134,26 +113,8 @@ class MeethaqViewModel(
     val vaultState: StateFlow<UiState<List<VaultDocument>>> = repository.observeVaultDocuments(currentUserId)
         .map<List<VaultDocument>, UiState<List<VaultDocument>>> { UiState.Success(it) }
         .catch { error ->
-            val root = unwrapFirestoreError<List<VaultDocument>>(error)
-            Log.w(TAG, "Error observing vault", root)
-            emit(UiState.Error(toArabicErrorMessage(root)))
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
-
-    val sessionsState: StateFlow<UiState<List<UserSession>>> = repository.observeSessions(currentUserId)
-        .map<List<UserSession>, UiState<List<UserSession>>> { sessions ->
-            if (currentSessionRegistered) {
-                val mine = sessions.firstOrNull { it.id == currentSessionId }
-                if (mine != null && mine.revoked) {
-                    _sessionRevokedExternally.value = true
-                }
-            }
-            UiState.Success(sessions)
-        }
-        .catch { error ->
-            val root = unwrapFirestoreError<List<UserSession>>(error)
-            Log.w(TAG, "Error observing sessions", root)
-            emit(UiState.Error(toArabicErrorMessage(root)))
+            Log.w(TAG, "Error observing vault", error)
+            emit(UiState.Error(toArabicErrorMessage(error)))
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
@@ -161,9 +122,8 @@ class MeethaqViewModel(
         repository.observeInvitations(currentUserId, currentUserEmail, currentUserPhone)
             .map<List<Invitation>, UiState<List<Invitation>>> { UiState.Success(it) }
             .catch { error ->
-                val root = unwrapFirestoreError<List<Invitation>>(error)
-                Log.w(TAG, "Error observing invitations", root)
-                emit(UiState.Error(toArabicErrorMessage(root)))
+                Log.w(TAG, "Error observing invitations", error)
+                emit(UiState.Error(toArabicErrorMessage(error)))
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
@@ -171,9 +131,8 @@ class MeethaqViewModel(
         repository.observeAllAgreements(currentUserId, currentUserEmail, currentUserPhone)
             .map<List<Agreement>, UiState<List<Agreement>>> { UiState.Success(it) }
             .catch { error ->
-                val root = unwrapFirestoreError<List<Agreement>>(error)
-                Log.w(TAG, "Error observing agreements", root)
-                emit(UiState.Error(toArabicErrorMessage(root)))
+                Log.w(TAG, "Error observing agreements", error)
+                emit(UiState.Error(toArabicErrorMessage(error)))
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
@@ -186,9 +145,8 @@ class MeethaqViewModel(
                 repository.observeAgreementById(currentUserId, agreementId)
                     .map<Agreement?, UiState<Agreement?>> { UiState.Success(it) }
                     .catch { error ->
-                        val root = unwrapFirestoreError<Agreement?>(error)
-                        Log.w(TAG, "Error observing agreement detail", root)
-                        emit(UiState.Error(toArabicErrorMessage(root)))
+                        Log.w(TAG, "Error observing agreement detail", error)
+                        emit(UiState.Error(toArabicErrorMessage(error)))
                     }
             }
         }
@@ -203,10 +161,7 @@ class MeethaqViewModel(
             } else {
                 repository.observeAgreementPayments(currentUserId, agreement)
                     .map<List<AgreementPayment>, UiState<List<AgreementPayment>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val root = unwrapFirestoreError<List<AgreementPayment>>(error)
-                        emit(UiState.Error(toArabicErrorMessage(root)))
-                    }
+                    .catch { error -> emit(UiState.Error(toArabicErrorMessage(error))) }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
@@ -220,10 +175,7 @@ class MeethaqViewModel(
             } else {
                 repository.observeAgreementDisputes(currentUserId, agreement)
                     .map<List<AgreementDispute>, UiState<List<AgreementDispute>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val root = unwrapFirestoreError<List<AgreementDispute>>(error)
-                        emit(UiState.Error(toArabicErrorMessage(root)))
-                    }
+                    .catch { error -> emit(UiState.Error(toArabicErrorMessage(error))) }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
@@ -237,10 +189,7 @@ class MeethaqViewModel(
             } else {
                 repository.observeAgreementAuditLogs(currentUserId, agreement)
                     .map<List<AuditLog>, UiState<List<AuditLog>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val root = unwrapFirestoreError<List<AuditLog>>(error)
-                        emit(UiState.Error(toArabicErrorMessage(root)))
-                    }
+                    .catch { error -> emit(UiState.Error(toArabicErrorMessage(error))) }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
@@ -254,10 +203,7 @@ class MeethaqViewModel(
             } else {
                 repository.observeAgreementSignatures(currentUserId, agreement)
                     .map<List<AgreementSignature>, UiState<List<AgreementSignature>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val root = unwrapFirestoreError<List<AgreementSignature>>(error)
-                        emit(UiState.Error(toArabicErrorMessage(root)))
-                    }
+                    .catch { error -> emit(UiState.Error(toArabicErrorMessage(error))) }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
@@ -271,10 +217,7 @@ class MeethaqViewModel(
             } else {
                 repository.observeAgreementAmendments(currentUserId, agreement)
                     .map<List<AgreementAmendment>, UiState<List<AgreementAmendment>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val root = unwrapFirestoreError<List<AgreementAmendment>>(error)
-                        emit(UiState.Error(toArabicErrorMessage(root)))
-                    }
+                    .catch { error -> emit(UiState.Error(toArabicErrorMessage(error))) }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
@@ -288,29 +231,15 @@ class MeethaqViewModel(
             } else {
                 repository.observeAgreementApprovals(currentUserId, agreement)
                     .map<List<OtpChallengeRecord>, UiState<List<OtpChallengeRecord>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val root = unwrapFirestoreError<List<OtpChallengeRecord>>(error)
-                        emit(UiState.Error(toArabicErrorMessage(root)))
-                    }
+                    .catch { error -> emit(UiState.Error(toArabicErrorMessage(error))) }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     init {
         viewModelScope.launch {
-            val result = repository.ensureUserProfileAndSession(appContext)
-            result.onSuccess { sessionInfo ->
-                currentSessionRegistered = true
-                if (sessionInfo.isNewDevice) {
-                    _newDeviceAlert.value =
-                        "تنبيه أمني: تم تسجيل دخول جديد إلى حسابك من جهاز (${sessionInfo.deviceLabel}). يمكنك مراجعة الجلسات النشطة من الإعدادات."
-                }
-            }
+            repository.ensureLocalUserProfile()
         }
-    }
-
-    fun dismissNewDeviceAlert() {
-        _newDeviceAlert.value = null
     }
 
     fun selectAgreement(agreementId: String?) {
@@ -351,11 +280,11 @@ class MeethaqViewModel(
 
     fun updateUserProfile(fullName: String, phone: String) {
         if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ تحديث بيانات الحساب…")
+        _actionFeedback.value = ActionFeedback.Loading("جارٍ حفظ البيانات محلياً…")
         viewModelScope.launch {
             val result = repository.updateUserProfile(fullName = fullName, phone = phone)
             _actionFeedback.value = result.fold(
-                onSuccess = { ActionFeedback.Success("تم تحديث الملف الشخصي بنجاح.") },
+                onSuccess = { ActionFeedback.Success("تم حفظ الاسم والبيانات الشخصية بنجاح.") },
                 onFailure = { ActionFeedback.Error(toArabicErrorMessage(it)) }
             )
         }
@@ -365,57 +294,15 @@ class MeethaqViewModel(
         viewModelScope.launch {
             val result = repository.updateUserPhone(phone)
             _actionFeedback.value = result.fold(
-                onSuccess = { ActionFeedback.Success("تم ربط رقم الهاتف بحسابك بنجاح.") },
+                onSuccess = { ActionFeedback.Success("تم حفظ رقم الهاتف بنجاح.") },
                 onFailure = { ActionFeedback.Error(toArabicErrorMessage(it)) }
             )
         }
     }
 
-    fun changePassword(newPassword: String) {
-        if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ تحديث كلمة المرور…")
+    fun updateUserPhotoUri(photoUri: String) {
         viewModelScope.launch {
-            val result = AuthManager.updateLocalPasswordIfSupported(newPassword)
-            _actionFeedback.value = result.fold(
-                onSuccess = { ActionFeedback.Success("تم تغيير كلمة المرور بنجاح.") },
-                onFailure = { ActionFeedback.Error(it.localizedMessage ?: "تعذّر تحديث كلمة المرور.") }
-            )
-        }
-    }
-
-    fun revokeSession(sessionId: String, onCurrentSessionRevoked: () -> Unit = {}) {
-        if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ إنهاء الجلسة…")
-        viewModelScope.launch {
-            val result = repository.revokeSession(sessionId)
-            result.fold(
-                onSuccess = {
-                    if (sessionId == currentSessionId) {
-                        onCurrentSessionRevoked()
-                    } else {
-                        _actionFeedback.value = ActionFeedback.Success("تم تسجيل الخروج من الجلسة المحددة.")
-                    }
-                },
-                onFailure = {
-                    _actionFeedback.value = ActionFeedback.Error(toArabicErrorMessage(it))
-                }
-            )
-        }
-    }
-
-    fun revokeAllSessions(onSignOutComplete: () -> Unit) {
-        if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ إنهاء جميع الجلسات النشطة…")
-        viewModelScope.launch {
-            val result = repository.revokeAllSessions()
-            result.fold(
-                onSuccess = {
-                    onSignOutComplete()
-                },
-                onFailure = {
-                    _actionFeedback.value = ActionFeedback.Error(toArabicErrorMessage(it))
-                }
-            )
+            repository.updateUserPhotoUri(photoUri)
         }
     }
 
@@ -452,7 +339,7 @@ class MeethaqViewModel(
     ) {
         if (_actionFeedback.value is ActionFeedback.Loading) return
         _actionFeedback.value = ActionFeedback.Loading(
-            if (submitAsPending) "جارٍ حفظ الميثاق وإرسال الدعوات…" else "جارٍ حفظ المسودة…"
+            if (submitAsPending) "جارٍ حفظ الميثاق وتجهيزه للاعتماد…" else "جارٍ حفظ المسودة…"
         )
         viewModelScope.launch {
             val result = repository.createOrUpdateAgreement(
@@ -476,14 +363,14 @@ class MeethaqViewModel(
             )
             _actionFeedback.value = result.fold(
                 onSuccess = { id ->
-                    com.example.data.DraftAutoSaveStore.clear(appContext, currentUserId)
+                    DraftAutoSaveStore.clear(appContext, currentUserId)
                     _editingAgreement.value = null
                     _selectedAgreementId.value = id
                     ActionFeedback.Success(
                         message = if (submitAsPending) {
-                            "تم توثيق الميثاق وإرساله للأطراف للاعتماد."
+                            "تم توثيق الميثاق وحفظه محلياً ببصمة SHA-256."
                         } else {
-                            "تم حفظ الميثاق كمسودة بنجاح."
+                            "تم حفظ الميثاق كمسودة محلية بنجاح."
                         },
                         createdAgreementId = id
                     )
@@ -534,12 +421,12 @@ class MeethaqViewModel(
 
     fun sendInvitations(agreement: Agreement) {
         if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ إصدار روابط الدعوة للأطراف…")
+        _actionFeedback.value = ActionFeedback.Loading("جارٍ تجهيز روابط المشاركة للأطراف…")
         viewModelScope.launch {
             val result = repository.sendAgreementInvitations(agreement)
             _actionFeedback.value = result.fold(
                 onSuccess = { count ->
-                    ActionFeedback.Success("تم إصدار $count رابط دعوة صالحة لمدة 7 أيام بنجاح.")
+                    ActionFeedback.Success("تم تجهيز $count رابط/نص مشاركة بنجاح.")
                 },
                 onFailure = { ActionFeedback.Error(toArabicErrorMessage(it)) }
             )
@@ -553,7 +440,7 @@ class MeethaqViewModel(
             val result = repository.archiveAgreement(agreement)
             result.fold(
                 onSuccess = {
-                    _actionFeedback.value = ActionFeedback.Success("تمت أرشفة الميثاق (حذف منطقي) بنجاح.")
+                    _actionFeedback.value = ActionFeedback.Success("تمت أرشفة المسودة بنجاح.")
                     onArchived()
                 },
                 onFailure = {
@@ -561,14 +448,6 @@ class MeethaqViewModel(
                 }
             )
         }
-    }
-
-    suspend fun claimInviteAndOpen(token: String): Result<String> {
-        val res = repository.claimInvitation(token)
-        res.onSuccess { agreementId ->
-            _selectedAgreementId.value = agreementId
-        }
-        return res
     }
 
     fun requestAgreementOtp(agreement: Agreement, targetIdentifier: String) {
@@ -592,7 +471,7 @@ class MeethaqViewModel(
 
     fun verifyAgreementOtp(agreement: Agreement, challengeId: String, enteredOtp: String) {
         if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ التحقق من رمز OTP عبر الخادم…")
+        _actionFeedback.value = ActionFeedback.Loading("جارٍ التحقق من رمز OTP…")
         viewModelScope.launch {
             val result = repository.verifyVerificationOtp(appContext, agreement, challengeId, enteredOtp)
             result.fold(
@@ -616,17 +495,13 @@ class MeethaqViewModel(
         }
     }
 
-    fun clearActiveOtpChallenge() {
-        _activeOtpChallenge.value = null
-    }
-
     fun onBiometricSignedLocally(result: BiometricSignatureResult) {
         _pendingBiometricSignature.value = result
         viewModelScope.launch {
             repository.saveUserCredentialId(result.credentialId)
         }
         _actionFeedback.value = ActionFeedback.Success(
-            "تم التقاط التوقيع البيومتري/Passkey محلياً (معرّف المفتاح: ${result.credentialId.take(14)}…). اضغط الآن «تأكيد الموافقة» للتوثيق السحابي."
+            "تم التقاط التوقيع البيومتري/Passkey (معرّف المفتاح: ${result.credentialId.take(14)}…). اضغط الآن «تأكيد الموافقة وتثبيت التوقيع»."
         )
     }
 
@@ -636,10 +511,12 @@ class MeethaqViewModel(
         biometricVerified: Boolean,
         credentialId: String?,
         verificationMethod: String,
-        signatureHex: String?
+        signatureHex: String?,
+        targetRole: String = "AUTO",
+        targetIndex: Int = -1
     ) {
         if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ تسجيل توقيعك المزدوج على السيرفر…")
+        _actionFeedback.value = ActionFeedback.Loading("جارٍ توثيق وتثبيت التوقيع…")
         viewModelScope.launch {
             val result = repository.signAgreement(
                 appContext = appContext,
@@ -648,13 +525,17 @@ class MeethaqViewModel(
                 biometricVerified = biometricVerified,
                 credentialId = credentialId,
                 verificationMethod = verificationMethod,
-                signatureHex = signatureHex
+                signatureHex = signatureHex,
+                targetRole = targetRole,
+                targetIndex = targetIndex
             )
             _actionFeedback.value = result.fold(
                 onSuccess = { sig ->
                     _pendingBiometricSignature.value = null
+                    _localOtpVerifiedAgreementId.value = null
+                    _activeOtpChallenge.value = null
                     ActionFeedback.Success(
-                        "تم تأكيد موافقتك وتوثيق التوقيع (${sig.verificationMethod}) بنجاح على الخادم."
+                        "تم توثيق توقيع ${sig.signerName} (${sig.verificationMethod}) بنجاح."
                     )
                 },
                 onFailure = { ActionFeedback.Error(toArabicErrorMessage(it)) }
@@ -686,7 +567,7 @@ class MeethaqViewModel(
         proposedSpecialTerms: List<String>
     ) {
         if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ إرسال طلب التعديل والمقارنة لجميع الأطراف…")
+        _actionFeedback.value = ActionFeedback.Loading("جارٍ تسجيل طلب التعديل والمقارنة…")
         viewModelScope.launch {
             val result = repository.requestAmendment(
                 agreement = agreement,
@@ -700,7 +581,7 @@ class MeethaqViewModel(
                 proposedSpecialTerms = proposedSpecialTerms
             )
             _actionFeedback.value = result.fold(
-                onSuccess = { ActionFeedback.Success("تم رفع طلب التعديل المقترح بانتظار موافقة جميع الأطراف.") },
+                onSuccess = { ActionFeedback.Success("تم تسجيل طلب التعديل المقترح بانتظار موافقة الأطراف.") },
                 onFailure = { ActionFeedback.Error(toArabicErrorMessage(it)) }
             )
         }
@@ -710,18 +591,19 @@ class MeethaqViewModel(
         agreement: Agreement,
         amendment: AgreementAmendment,
         approve: Boolean,
-        note: String?
+        note: String?,
+        targetPartyKey: String? = null
     ) {
         if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ تسجيل موقفك من طلب التعديل…")
+        _actionFeedback.value = ActionFeedback.Loading("جارٍ تسجيل الموقف من طلب التعديل…")
         viewModelScope.launch {
-            val result = repository.respondToAmendment(agreement, amendment, approve, note)
+            val result = repository.respondToAmendment(agreement, amendment, approve, note, targetPartyKey)
             _actionFeedback.value = result.fold(
                 onSuccess = { activated ->
                     when {
                         !approve -> ActionFeedback.Success("تم رفض طلب التعديل وبقيت النسخة المعتمدة الحالية سارية دون تغيير.")
                         activated -> ActionFeedback.Success("اكتمل إجماع الأطراف وتم اعتماد التعديل وإنشاء نسخة جديدة مقفلة!")
-                        else -> ActionFeedback.Success("تم تسجيل موافقتك على التعديل. بانتظار موافقة بقية الأطراف.")
+                        else -> ActionFeedback.Success("تم تسجيل موافقة الطرف على التعديل. بانتظار موافقة بقية الأطراف.")
                     }
                 },
                 onFailure = { ActionFeedback.Error(toArabicErrorMessage(it)) }
@@ -731,11 +613,11 @@ class MeethaqViewModel(
 
     fun requestEdits(agreement: Agreement, reason: String) {
         if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ إرسال طلب التعديل…")
+        _actionFeedback.value = ActionFeedback.Loading("جارٍ إعادة الميثاق للتعديل…")
         viewModelScope.launch {
             val result = repository.requestEdits(agreement, reason)
             _actionFeedback.value = result.fold(
-                onSuccess = { ActionFeedback.Success("تمت إعادة الميثاق للمُنشئ مع ملاحظات التعديل.") },
+                onSuccess = { ActionFeedback.Success("تمت إعادة الميثاق لحالة التعديل مع حفظ الملاحظة.") },
                 onFailure = { ActionFeedback.Error(toArabicErrorMessage(it)) }
             )
         }
@@ -773,7 +655,7 @@ class MeethaqViewModel(
                 attachment = attachment
             )
             _actionFeedback.value = result.fold(
-                onSuccess = { ActionFeedback.Success("تم تسجيل الدفعة وبانتظار تأكيد الطرف المستلم.") },
+                onSuccess = { ActionFeedback.Success("تم تسجيل الدفعة وبانتظار تأكيد الاستلام.") },
                 onFailure = { ActionFeedback.Error(toArabicErrorMessage(it)) }
             )
         }
@@ -819,7 +701,7 @@ class MeethaqViewModel(
 
     fun replyToDispute(agreement: Agreement, dispute: AgreementDispute, message: String, newStatus: DisputeStatus) {
         if (_actionFeedback.value is ActionFeedback.Loading) return
-        _actionFeedback.value = ActionFeedback.Loading("جارٍ إرسال الرد وتحديث النزاع…")
+        _actionFeedback.value = ActionFeedback.Loading("جارٍ تسجيل الرد وتحديث النزاع…")
         viewModelScope.launch {
             val result = repository.replyToDispute(agreement, dispute, message, newStatus)
             _actionFeedback.value = result.fold(
@@ -828,6 +710,9 @@ class MeethaqViewModel(
             )
         }
     }
+
+    val currentDefaultName: String
+        get() = DEFAULT_LOCAL_NAME
 
     private companion object {
         const val TAG = "MeethaqVM"

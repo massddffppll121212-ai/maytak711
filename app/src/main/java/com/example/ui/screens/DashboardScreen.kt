@@ -20,23 +20,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -61,14 +55,9 @@ fun DashboardScreen(
     onViewAllAgreementsClick: () -> Unit,
     onOpenVerifyClick: () -> Unit,
     onOpenAccountClick: () -> Unit,
-    onOpenInviteToken: (String) -> Unit,
     onAgreementClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showInviteDialog by remember { mutableStateOf(false) }
-    var inviteInput by remember { mutableStateOf("") }
-    var inviteInputError by remember { mutableStateOf<String?>(null) }
-
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -80,16 +69,18 @@ fun DashboardScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 1. Unified Brand Header
             item {
                 OfficialBrandBanner(
-                    title = "مرحباً، $currentUserName",
+                    title = if (currentUserName.isBlank() || currentUserName == "مستخدم ميثاق") {
+                        "أهلاً بك في ميثاق"
+                    } else {
+                        "مرحباً، $currentUserName"
+                    },
                     subtitle = "اتفاق موثّق.. حق محفوظ.. بلا شهود — توثيق الأطراف، المبالغ، الشهود، والبصمة المشفرة.",
-                    badgeText = "منصة ميثاق الموحدة"
+                    badgeText = "دخول فوري • حفظ محلي آمن"
                 )
             }
 
-            // 2. Single Primary Action Button (Unified button replacing all scattered buttons)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
@@ -118,7 +109,6 @@ fun DashboardScreen(
                         )
                     }
 
-                    // Clean secondary navigation row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -127,7 +117,7 @@ fun DashboardScreen(
                             onClick = onViewAllAgreementsClick,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
+                                .height(48.dp)
                                 .testTag("quick_agreements_button"),
                             shape = MaterialTheme.shapes.medium,
                             border = BorderStroke(1.dp, GoldMetallic.copy(alpha = 0.6f))
@@ -140,33 +130,30 @@ fun DashboardScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "سجل المواثيق السابقة",
+                                text = "سجل المواثيق",
                                 color = GoldMetallic,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
 
                         OutlinedButton(
-                            onClick = {
-                                inviteInput = ""
-                                inviteInputError = null
-                                showInviteDialog = true
-                            },
+                            onClick = onOpenVerifyClick,
                             modifier = Modifier
-                                .height(46.dp)
-                                .testTag("quick_open_invite_button"),
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("quick_verify_button"),
                             shape = MaterialTheme.shapes.medium,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Link,
+                                imageVector = Icons.Filled.Fingerprint,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "فتح دعوة",
+                                text = "التحقق والخزنة",
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Medium
                             )
@@ -175,7 +162,6 @@ fun DashboardScreen(
                 }
             }
 
-            // 3. Agreements Section
             item {
                 Row(
                     modifier = Modifier
@@ -220,7 +206,7 @@ fun DashboardScreen(
                                     strokeWidth = 2.5.dp
                                 )
                                 Text(
-                                    text = "جارٍ مزامنة المواثيق…",
+                                    text = "جارٍ تحميل المواثيق المحلية…",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -288,69 +274,5 @@ fun DashboardScreen(
                 }
             }
         }
-    }
-
-    if (showInviteDialog) {
-        AlertDialog(
-            onDismissRequest = { showInviteDialog = false },
-            title = {
-                Text(
-                    text = "فتح ميثاق عبر رمز الدعوة",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "أدخل رمز الدعوة أو الرابط المستلم من الطرف الآخر لمعاينة الميثاق وتوقيعه:",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        value = inviteInput,
-                        onValueChange = {
-                            inviteInput = it
-                            inviteInputError = null
-                        },
-                        label = { Text("رمز الدعوة أو الرابط") },
-                        placeholder = { Text("مثال: INV-XXXXXXXXXX") },
-                        isError = inviteInputError != null,
-                        supportingText = inviteInputError?.let { err -> { Text(err) } },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val token = extractTokenFromInput(inviteInput)
-                        if (token.isBlank()) {
-                            inviteInputError = "يرجى إدخال رمز دعوة صحيح"
-                        } else {
-                            showInviteDialog = false
-                            onOpenInviteToken(token)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = GoldMetallic, contentColor = NavyDeep)
-                ) {
-                    Text("معاينة الميثاق", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showInviteDialog = false }) {
-                    Text("إلغاء")
-                }
-            }
-        )
-    }
-}
-
-private fun extractTokenFromInput(input: String): String {
-    val trimmed = input.trim()
-    return when {
-        trimmed.contains("/invite/") -> trimmed.substringAfterLast("/invite/").substringBefore("?").trim()
-        trimmed.contains("token=") -> trimmed.substringAfter("token=").substringBefore("&").trim()
-        else -> trimmed
     }
 }

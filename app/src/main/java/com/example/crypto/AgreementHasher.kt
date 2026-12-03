@@ -246,6 +246,21 @@ object AgreementHasher {
         return diffs
     }
 
+    fun formatVerifyLink(bioCodeOrAgreementCode: String): String {
+        val clean = bioCodeOrAgreementCode.trim()
+        return "https://meethaq.app/verify/$clean"
+    }
+
+    fun normalizeWhatsAppDigits(phone: String): String {
+        val digitsOnly = phone.filter { it.isDigit() }
+        return when {
+            digitsOnly.isBlank() -> ""
+            digitsOnly.startsWith("00") -> digitsOnly.drop(2)
+            digitsOnly.startsWith("0") && digitsOnly.length in 9..11 -> digitsOnly.drop(1)
+            else -> digitsOnly
+        }
+    }
+
     fun verifyAgreementIntegrity(agreement: Agreement): Boolean {
         val recomputed = computeContentHash(
             agreementCode = agreement.agreementCode,
@@ -263,6 +278,10 @@ object AgreementHasher {
             ownerId = agreement.ownerId,
             participantEmails = agreement.participantEmails
         )
-        return recomputed == agreement.contentHash
+        if (recomputed != agreement.contentHash) return false
+        if (agreement.approvedHash.isNotBlank()) {
+            return computeCanonicalApprovedHash(agreement) == agreement.approvedHash
+        }
+        return true
     }
 }

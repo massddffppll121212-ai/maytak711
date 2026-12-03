@@ -65,10 +65,18 @@ object DraftAutoSaveStore {
                     snapshot.parties.forEach { p ->
                         put(
                             JSONObject().apply {
+                                put("uid", p.uid ?: "")
                                 put("name", p.name)
                                 put("email", p.email)
                                 put("phone", p.phone)
                                 put("role", p.role)
+                                put("verifiedPhone", p.verifiedPhone)
+                                put("biometricVerified", p.biometricVerified)
+                                put("approved", p.approved)
+                                put("credentialId", p.credentialId ?: "")
+                                put("signedAtMillis", p.signedAtMillis ?: -1L)
+                                put("verificationMethod", p.verificationMethod ?: "")
+                                put("signatureHash", p.signatureHash ?: "")
                             }
                         )
                     }
@@ -81,10 +89,17 @@ object DraftAutoSaveStore {
                     snapshot.witnesses.forEach { w ->
                         put(
                             JSONObject().apply {
+                                put("uid", w.uid ?: "")
                                 put("name", w.name)
                                 put("email", w.email)
                                 put("phone", w.phone)
                                 put("nationalId", w.nationalId ?: "")
+                                put("approvedAtMillis", w.approvedAtMillis ?: -1L)
+                                put("verifiedPhone", w.verifiedPhone)
+                                put("biometricVerified", w.biometricVerified)
+                                put("credentialId", w.credentialId ?: "")
+                                put("verificationMethod", w.verificationMethod ?: "")
+                                put("signatureHash", w.signatureHash ?: "")
                             }
                         )
                     }
@@ -132,22 +147,39 @@ object DraftAutoSaveStore {
             val partiesArr = obj.optJSONArray("parties") ?: JSONArray()
             val parties = List(partiesArr.length()) { idx ->
                 val p = partiesArr.getJSONObject(idx)
+                val signedAt = p.optLong("signedAtMillis", -1L).takeIf { it > 0L }
                 Party(
+                    uid = p.optString("uid").takeIf { it.isNotBlank() },
                     name = p.optString("name"),
                     email = p.optString("email"),
                     phone = p.optString("phone"),
-                    role = p.optString("role", "طرف مشارك")
+                    role = p.optString("role", "طرف مشارك"),
+                    verifiedPhone = p.optBoolean("verifiedPhone", false),
+                    biometricVerified = p.optBoolean("biometricVerified", false),
+                    approved = p.optBoolean("approved", false),
+                    credentialId = p.optString("credentialId").takeIf { it.isNotBlank() },
+                    signedAtMillis = signedAt,
+                    verificationMethod = p.optString("verificationMethod").takeIf { it.isNotBlank() },
+                    signatureHash = p.optString("signatureHash").takeIf { it.isNotBlank() }
                 )
             }
 
             val witnessesArr = obj.optJSONArray("witnesses") ?: JSONArray()
             val witnesses = List(witnessesArr.length()) { idx ->
                 val w = witnessesArr.getJSONObject(idx)
+                val approvedAt = w.optLong("approvedAtMillis", -1L).takeIf { it > 0L }
                 Witness(
+                    uid = w.optString("uid").takeIf { it.isNotBlank() },
                     name = w.optString("name"),
                     email = w.optString("email"),
                     phone = w.optString("phone"),
-                    nationalId = w.optString("nationalId").takeIf { it.isNotBlank() }
+                    nationalId = w.optString("nationalId").takeIf { it.isNotBlank() },
+                    approvedAtMillis = approvedAt,
+                    verifiedPhone = w.optBoolean("verifiedPhone", false),
+                    biometricVerified = w.optBoolean("biometricVerified", false),
+                    credentialId = w.optString("credentialId").takeIf { it.isNotBlank() },
+                    verificationMethod = w.optString("verificationMethod").takeIf { it.isNotBlank() },
+                    signatureHash = w.optString("signatureHash").takeIf { it.isNotBlank() }
                 )
             }
 

@@ -3,6 +3,7 @@ package com.example.crypto
 import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -10,6 +11,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.PrivateKey
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 
@@ -29,6 +31,11 @@ enum class BiometricAvailability {
 object BiometricSigner {
 
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+
+    private fun canonicalAlias(prefix: String, uid: String): String {
+        val digest = AgreementHasher.computeSha256(uid.ifBlank { "default_signer" }).take(24)
+        return "${prefix}_$digest"
+    }
 
     fun checkAvailability(context: Context): BiometricAvailability {
         val manager = BiometricManager.from(context)
@@ -63,11 +70,69 @@ object BiometricSigner {
     }
 
     /**
-     * Generates or loads a hardware/keystore-backed EC signing key on the device.
-     * Raw biometric templates never leave the device; only the public credentialId is returned.
+     * Generates or loads an auth-bound hardware EC signing key for BiometricPrompt CryptoObject signing.
+     */
+    private fun initBiometricBoundSignature(uid: String): Pair<String, Signature> {
+        val alias = canonicalAlias("meethaq_bio_key", uid)
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+
+        fun generateAuthBoundKey() {
+            if (keyStore.containsAlias(alias)) {
+                keyStore.deleteEntry(alias)
+            }
+            val generator = KeyPairGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_EC,
+                KEYSTORE_PROVIDER
+            )
+            val builder = KeyGenParameterSpec.Builder(
+                alias,
+                KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
+            )
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .setUserAuthenticationRequired(true)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setUserAuthenticationParameters(
+                    0,
+                    KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+                )
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                builder.setInvalidatedByBiometricEnrollment(true)
+            }
+            generator.initialize(builder.build())
+            generator.generateKeyPair()
+        }
+
+        if (!keyStore.containsAlias(alias)) {
+            generateAuthBoundKey()
+        }
+
+        val sig = Signature.getInstance("SHA256withECDSA")
+        try {
+            val privateKey = keyStore.getKey(alias, null) as? PrivateKey
+                ?: throw IllegalStateException("Auth-bound biometric key unavailable")
+            sig.initSign(privateKey)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            generateAuthBoundKey()
+            val refreshedKey = keyStore.getKey(alias, null) as? PrivateKey
+                ?: throw IllegalStateException("Refreshed biometric key unavailable")
+            sig.initSign(refreshedKey)
+        }
+
+        val cert = keyStore.getCertificate(alias)
+        val pubBytes = cert?.publicKey?.encoded ?: alias.toByteArray()
+        val credentialId = "cred_" + AgreementHasher.computeBytesSha256(pubBytes).take(24)
+        return credentialId to sig
+    }
+
+    /**
+     * Generates or loads a keystore-backed EC signing key for explicit Passkey fallback on devices
+     * without enrolled hardware biometrics or screen lock credentials.
      */
     fun getOrCreateKeystoreCredentialId(uid: String): String {
-        val alias = "meethaq_signing_key_${uid.take(36)}"
+        val alias = canonicalAlias("meethaq_passkey", uid)
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         if (!keyStore.containsAlias(alias)) {
             val generator = KeyPairGenerator.getInstance(
@@ -90,10 +155,10 @@ object BiometricSigner {
     }
 
     fun signChallengeWithKeystore(uid: String, challengePayload: String): Pair<String, String> {
-        val alias = "meethaq_signing_key_${uid.take(36)}"
+        val alias = canonicalAlias("meethaq_passkey", uid)
         val credentialId = getOrCreateKeystoreCredentialId(uid)
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val privateKey = keyStore.getKey(alias, null) as? java.security.PrivateKey
+        val privateKey = keyStore.getKey(alias, null) as? PrivateKey
             ?: throw IllegalStateException("مفتاح التوقيع الآمن غير متوفر في AndroidKeyStore.")
         val sig = Signature.getInstance("SHA256withECDSA")
         sig.initSign(privateKey)
@@ -119,16 +184,33 @@ object BiometricSigner {
             return
         }
 
+        val challengePayload = "$agreementCode|$versionHash|${System.currentTimeMillis()}"
+        val cryptoInit: Pair<String, Signature>? = if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ||
+            availability == BiometricAvailability.BIOMETRIC_OR_DEVICE_CREDENTIAL
+        ) {
+            runCatching { initBiometricBoundSignature(uid) }.getOrNull()
+        } else {
+            null
+        }
+
         val executor = ContextCompat.getMainExecutor(activity)
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                val challengePayload = "$agreementCode|$versionHash|${System.currentTimeMillis()}"
-                val (credentialId, signatureHex) = try {
-                    signChallengeWithKeystore(uid, challengePayload)
+                val signedPair: Pair<String, String> = try {
+                    val authedSignature = result.cryptoObject?.signature
+                    if (authedSignature != null && cryptoInit != null) {
+                        authedSignature.update(challengePayload.toByteArray(Charsets.UTF_8))
+                        val bytes = authedSignature.sign()
+                        cryptoInit.first to AgreementHasher.computeBytesSha256(bytes)
+                    } else {
+                        signChallengeWithKeystore(uid, challengePayload)
+                    }
                 } catch (_: Exception) {
                     onError("تعذّر التوقيع عبر مفتاح الأمان المحلي على هذا الجهاز.")
                     return
                 }
+                val (credentialId, signatureHex) = signedPair
                 val isBiometric = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     result.authenticationType == BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC
                 } else {
@@ -177,13 +259,24 @@ object BiometricSigner {
                 BiometricManager.Authenticators.BIOMETRIC_STRONG or
                     BiometricManager.Authenticators.DEVICE_CREDENTIAL
             )
+        } else if (cryptoInit != null && availability == BiometricAvailability.BIOMETRIC_OR_DEVICE_CREDENTIAL) {
+            builder.setNegativeButtonText("إلغاء")
         } else {
             @Suppress("DEPRECATION")
             builder.setDeviceCredentialAllowed(true)
         }
 
         try {
-            prompt.authenticate(builder.build())
+            val sigToBind = cryptoInit?.second
+            if (sigToBind != null && (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ||
+                        availability == BiometricAvailability.BIOMETRIC_OR_DEVICE_CREDENTIAL
+                    )
+            ) {
+                prompt.authenticate(builder.build(), BiometricPrompt.CryptoObject(sigToBind))
+            } else {
+                prompt.authenticate(builder.build())
+            }
         } catch (e: Exception) {
             onRequireDevicePasskeyFallback(
                 e.localizedMessage ?: "تعذّر تشغيل نافذة البصمة، تم التبديل لمفتاح الجهاز."

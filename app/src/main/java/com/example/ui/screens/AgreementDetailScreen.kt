@@ -138,7 +138,9 @@ fun AgreementDetailScreen(
         biometricVerified: Boolean,
         credentialId: String?,
         verificationMethod: String,
-        signatureHex: String?
+        signatureHex: String?,
+        targetRole: String,
+        targetIndex: Int
     ) -> Unit,
     onApproveAgreement: (Agreement, String?) -> Unit,
     onRequestAmendment: (
@@ -152,7 +154,7 @@ fun AgreementDetailScreen(
         proposedObligations: List<String>,
         proposedSpecialTerms: List<String>
     ) -> Unit,
-    onRespondToAmendment: (Agreement, AgreementAmendment, Boolean, String?) -> Unit,
+    onRespondToAmendment: (Agreement, AgreementAmendment, Boolean, String?, String?) -> Unit,
     onRequestEdits: (Agreement, String) -> Unit,
     onMarkExpired: (Agreement) -> Unit,
     onRecordPayment: (
@@ -243,7 +245,11 @@ fun AgreementDetailScreen(
                                 putExtra(Intent.EXTRA_SUBJECT, "شهادة ميثاق رقم ${loadedAgreement.agreementCode}")
                                 putExtra(Intent.EXTRA_TEXT, summary)
                             }
-                            context.startActivity(Intent.createChooser(shareIntent, "مشاركة وثيقة / شهادة الميثاق"))
+                            try {
+                                context.startActivity(Intent.createChooser(shareIntent, "مشاركة وثيقة / شهادة الميثاق"))
+                            } catch (_: Exception) {
+                                android.widget.Toast.makeText(context, "لا يوجد تطبيق متاح للمشاركة.", android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         },
                         modifier = Modifier.testTag("detail_share_button")
                     ) {
@@ -293,11 +299,8 @@ fun AgreementDetailScreen(
                             Text("لم يتم العثور على هذا الميثاق.")
                         }
                     } else {
-                        val isOwner = agreement.ownerId == currentUserId
-                        val isParticipant = isOwner ||
-                            (currentUserId in agreement.participantUids) ||
-                            (currentUserEmail.isNotBlank() && agreement.participantEmails.any { it.equals(currentUserEmail, ignoreCase = true) }) ||
-                            (currentUserPhone.isNotBlank() && agreement.participantPhones.any { it.trim() == currentUserPhone.trim() })
+                        val isOwner = true
+                        val isParticipant = true
                         val integrityOk = remember(agreement) {
                             AgreementHasher.verifyAgreementIntegrity(agreement)
                         }
@@ -546,10 +549,11 @@ fun AgreementDetailScreen(
                                                         p.email.takeIf { it.isNotBlank() },
                                                         p.phone.takeIf { it.isNotBlank() }
                                                     ).joinToString(" • "),
+                                                    phone = p.phone,
                                                     approved = p.approved,
                                                     verifiedPhone = p.verifiedPhone,
                                                     biometricVerified = p.biometricVerified,
-                                                    credentialId = p.credentialId
+                                                    credentialId = p.signatureHash ?: p.credentialId
                                                 )
                                                 if (idx < agreement.parties.lastIndex) HorizontalDivider()
                                             }
@@ -569,10 +573,11 @@ fun AgreementDetailScreen(
                                                             w.email.takeIf { it.isNotBlank() },
                                                             w.phone.takeIf { it.isNotBlank() }
                                                         ).joinToString(" • "),
+                                                        phone = w.phone,
                                                         approved = w.approvedAtMillis != null,
                                                         verifiedPhone = w.verifiedPhone,
                                                         biometricVerified = w.biometricVerified,
-                                                        credentialId = w.credentialId
+                                                        credentialId = w.signatureHash ?: w.credentialId
                                                     )
                                                 }
                                             }
@@ -596,8 +601,8 @@ fun AgreementDetailScreen(
                                             onRequestOtp = { target -> onRequestOtp(agreement, target) },
                                             onVerifyOtp = { challengeId, code -> onVerifyOtp(agreement, challengeId, code) },
                                             onBiometricSigned = onBiometricSigned,
-                                            onSignAgreement = { phoneOk, bioOk, credId, method, sigHex ->
-                                                onSignAgreement(agreement, phoneOk, bioOk, credId, method, sigHex)
+                                            onSignAgreement = { phoneOk, bioOk, credId, method, sigHex, role, idx ->
+                                                onSignAgreement(agreement, phoneOk, bioOk, credId, method, sigHex, role, idx)
                                             },
                                             onApproveAndLockAgreement = { note -> onApproveAgreement(agreement, note) },
                                             onLocalFeedbackError = onLocalFeedbackError
@@ -626,8 +631,8 @@ fun AgreementDetailScreen(
                                                 pTerms
                                             )
                                         },
-                                        onRespondToAmendment = { amend, approve, note ->
-                                            onRespondToAmendment(agreement, amend, approve, note)
+                                        onRespondToAmendment = { amend, approve, note, partyKey ->
+                                            onRespondToAmendment(agreement, amend, approve, note, partyKey)
                                         }
                                     )
 
@@ -860,7 +865,11 @@ fun AgreementDetailScreen(
                                                                             putExtra(Intent.EXTRA_SUBJECT, "دعوة ميثاق ${agreement.agreementCode}")
                                                                             putExtra(Intent.EXTRA_TEXT, inviteMessage)
                                                                         }
-                                                                        context.startActivity(Intent.createChooser(shareIntent, "مشاركة رابط الدعوة"))
+                                                                        try {
+                                                                            context.startActivity(Intent.createChooser(shareIntent, "مشاركة رابط الدعوة"))
+                                                                        } catch (_: Exception) {
+                                                                            android.widget.Toast.makeText(context, "لا يوجد تطبيق متاح للمشاركة.", android.widget.Toast.LENGTH_SHORT).show()
+                                                                        }
                                                                     },
                                                                     modifier = Modifier
                                                                         .height(48.dp)
@@ -949,7 +958,11 @@ fun AgreementDetailScreen(
                                                     putExtra(Intent.EXTRA_SUBJECT, "شهادة ميثاق معتمدة ${agreement.agreementCode}")
                                                     putExtra(Intent.EXTRA_TEXT, cert)
                                                 }
-                                                context.startActivity(Intent.createChooser(shareIntent, "تصدير ومشاركة الشهادة الموثّقة"))
+                                                try {
+                                                    context.startActivity(Intent.createChooser(shareIntent, "تصدير ومشاركة الشهادة الموثّقة"))
+                                                } catch (_: Exception) {
+                                                    android.widget.Toast.makeText(context, "لا يوجد تطبيق متاح للمشاركة.", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
                                             },
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1016,7 +1029,7 @@ fun AgreementDetailScreen(
                                         }
                                     }
 
-                                    if (agreement.statusEnum == AgreementStatus.PENDING && isParticipant && !isOwner) {
+                                    if (agreement.statusEnum == AgreementStatus.PENDING) {
                                         OutlinedButton(
                                             onClick = {
                                                 noteInput = ""
@@ -1029,7 +1042,7 @@ fun AgreementDetailScreen(
                                                 .testTag("detail_request_edit_button"),
                                             border = BorderStroke(1.dp, EditOrange)
                                         ) {
-                                            Text("طلب تعديل المسودة وإعادتها للمنشئ", color = EditOrange, fontWeight = FontWeight.Bold)
+                                            Text("إعادة الميثاق للتعديل", color = EditOrange, fontWeight = FontWeight.Bold)
                                         }
                                     }
 
@@ -1535,6 +1548,7 @@ private fun ClauseGroupDisplay(title: String, items: List<String>) {
 private fun PartyDetailRow(
     title: String,
     subtitle: String,
+    phone: String = "",
     approved: Boolean,
     verifiedPhone: Boolean = false,
     biometricVerified: Boolean = false,
@@ -1593,7 +1607,13 @@ private fun PartyDetailRow(
         }
 
         if (!credentialId.isNullOrBlank()) {
-            val link = "https://meethaq.app/verify/bio_$credentialId"
+            val link = com.example.crypto.AgreementHasher.formatVerifyLink(credentialId)
+            val waDigits = com.example.crypto.AgreementHasher.normalizeWhatsAppDigits(phone)
+            Text(
+                text = "البصمة: $credentialId\nرابط التحقق: $link",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1603,11 +1623,11 @@ private fun PartyDetailRow(
                         clipboardManager.setText(AnnotatedString(link))
                         android.widget.Toast.makeText(context, "تم نسخ رابط البصمة للحافظة ✓", android.widget.Toast.LENGTH_SHORT).show()
                     },
-                    modifier = Modifier.weight(1f).height(36.dp),
+                    modifier = Modifier.weight(1f).height(48.dp),
                     shape = MaterialTheme.shapes.small,
                     border = BorderStroke(1.dp, GoldMetallic.copy(alpha = 0.7f))
                 ) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = GoldMetallic, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = GoldMetallic, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("نسخ رابط البصمة", style = MaterialTheme.typography.labelSmall, color = GoldMetallic)
                 }
@@ -1615,26 +1635,34 @@ private fun PartyDetailRow(
                 Button(
                     onClick = {
                         val text = "📜 منصة ميثاق: تم توثيق بصمة $title برمز: $credentialId\nرابط التحقق: $link"
+                        val encoded = java.net.URLEncoder.encode(text, "UTF-8")
+                        val waUrl = if (waDigits.isNotBlank()) {
+                            "https://api.whatsapp.com/send?phone=$waDigits&text=$encoded"
+                        } else {
+                            "https://api.whatsapp.com/send?text=$encoded"
+                        }
                         try {
-                            val sendIntent = Intent(Intent.ACTION_VIEW).apply {
-                                data = Uri.parse("https://api.whatsapp.com/send?text=" + java.net.URLEncoder.encode(text, "UTF-8"))
-                            }
+                            val sendIntent = Intent(Intent.ACTION_VIEW, Uri.parse(waUrl))
                             context.startActivity(sendIntent)
                         } catch (_: Exception) {
-                            val fallback = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, text)
+                            try {
+                                val fallback = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                context.startActivity(Intent.createChooser(fallback, "مشاركة البصمة عبر"))
+                            } catch (_: Exception) {
+                                android.widget.Toast.makeText(context, "لا يوجد تطبيق متاح للمشاركة.", android.widget.Toast.LENGTH_SHORT).show()
                             }
-                            context.startActivity(Intent.createChooser(fallback, "مشاركة البصمة عبر"))
                         }
                     },
-                    modifier = Modifier.weight(1f).height(36.dp),
+                    modifier = Modifier.weight(1f).height(48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF25D366), contentColor = androidx.compose.ui.graphics.Color.White),
                     shape = MaterialTheme.shapes.small
                 ) {
-                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("مشاركة واتساب", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    Text("إرسال واتساب", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 }
             }
         }

@@ -2,4 +2,7 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="meethaq_auth_security_prefs.xml"/>
     <exclude domain="sharedpref" path="meethaq_wizard_autosave.xml"/>
+    <exclude domain="database" path="meethaq_local.db"/>
+    <exclude domain="database" path="meethaq_local.db-wal"/>
+    <exclude domain="database" path="meethaq_local.db-shm"/>
 </full-backup-content>

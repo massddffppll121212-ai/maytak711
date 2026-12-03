@@ -388,7 +388,11 @@ fun PaymentsLedgerTab(
                                             putExtra(Intent.EXTRA_SUBJECT, "إيصال دفعة ${agreement.agreementCode}")
                                             putExtra(Intent.EXTRA_TEXT, receiptSummary)
                                         }
-                                        context.startActivity(Intent.createChooser(intent, "مشاركة ملخص الإيصال"))
+                                        try {
+                                            context.startActivity(Intent.createChooser(intent, "مشاركة ملخص الإيصال"))
+                                        } catch (_: Exception) {
+                                            android.widget.Toast.makeText(context, "لا يوجد تطبيق متاح للمشاركة على هذا الجهاز.", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
                                     },
                                     modifier = Modifier.fillMaxWidth().height(48.dp)
                                 ) {
@@ -397,9 +401,7 @@ fun PaymentsLedgerTab(
                                     Text("مشاركة ملخص الإيصال")
                                 }
                             } else {
-                                val canConfirmAsRecipient = isParticipant && payment.recordedBy != currentUserId
-                                val canConfirmAsWitnessOtp = isCallerWitness && !verifiedWitnessOtpChallengeId.isNullOrBlank()
-                                if (canConfirmAsRecipient || canConfirmAsWitnessOtp) {
+                                if (isParticipant) {
                                     Button(
                                         onClick = {
                                             confirmModeInput = PaymentConfirmationMode.FULL
@@ -418,12 +420,6 @@ fun PaymentsLedgerTab(
                                         Spacer(Modifier.width(6.dp))
                                         Text("تأكيد الاستلام (كامل / جزئي / عدم الاستلام)", fontWeight = FontWeight.Bold)
                                     }
-                                } else if (payment.recordedBy == currentUserId) {
-                                    Text(
-                                        text = "تم تسجيل هذه الدفعة من طرفك؛ بانتظار تأكيد الطرف المستلم الآخر (يُمنع التأكيد الذاتي).",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = PendingBlue
-                                    )
                                 }
                             }
                         }
@@ -445,8 +441,9 @@ fun PaymentsLedgerTab(
                     OutlinedTextField(
                         value = payAmountInput,
                         onValueChange = { input ->
-                            if (input.all { it.isDigit() || it == '.' }) {
-                                payAmountInput = input.take(14)
+                            val clean = input.replace(',', '.')
+                            if (clean.all { it.isDigit() || it == '.' } && clean.count { it == '.' } <= 1) {
+                                payAmountInput = clean.take(14)
                             }
                         },
                         label = { Text("مبلغ الدفعة *") },
